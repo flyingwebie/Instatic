@@ -36,6 +36,8 @@ import { renderLoop } from './renderLoop'
 import { resolveProjectionRenderer } from './renderProjection'
 import { resolveAutoSizes } from './sizesResolver'
 import { RICHTEXT_CONTENT_CONFIG, sanitizeRichtext } from '@core/sanitize'
+import { approvalGroup, readShowWhen, showWhenAllows } from '@core/members'
+import { readShowIf, showIfAllows } from '@core/templates'
 import type {
   RenderConfig,
   RenderAccumulators,
@@ -306,6 +308,16 @@ export function resolveSpecialRenderer(
 }
 
 /**
+ * Whether a node handed to `renderNode` emits nothing, itself and everything
+ * under it: the author hid it. The one rule both the renderer and the
+ * server's pre-render walk (`walkRenderTree`) read, so what is prefetched is
+ * what is rendered.
+ */
+export function isHiddenFromRender(node: { hidden?: boolean }): boolean {
+  return node.hidden === true
+}
+
+/**
  * Render a single node and its entire subtree recursively.
  *
  * @returns HTML string for this node and all its descendants
@@ -319,8 +331,14 @@ export function renderNode(
   if (!node) return ''
   // Hidden nodes are absent from publish output but PRESENT in the editable
   // projection — dropping them would make an HTML apply delete them (their
-  // uids would vanish). The hidden flag itself is uid-carried metadata.
-  if (node.hidden && !config.projection) return ''
+  // uids would vanish). The hidden flag itself is uid-carried metadata. The
+  // same holds for the per-visitor gates below: the projection is the
+  // editable source, not what one visitor sees.
+  if (!config.projection) {
+    if (isHiddenFromRender(node)) return ''
+    const group = approvalGroup(node.props)
+    if (group && group !== (config.templateContext?.approval?.state ?? 'closed')) return ''
+  }
 
   const def = config.registry.get(node.moduleId)
   if (!def) {
@@ -340,6 +358,18 @@ export function renderNode(
     const projectionRenderer = resolveProjectionRenderer(node.moduleId)
     if (projectionRenderer) return projectionRenderer(node, config, acc, renderNode)
   } else {
+    // A show-when rule is checked only here, past the hole branch: a render
+    // for nobody in particular has already deferred the node to a per-visitor
+    // hole, so reaching this line means the visitor is known (or the caller
+    // asked for an inline render, which treats the visitor as signed out).
+    const member = config.templateContext?.member
+    const visitor = member ? { tags: member.tags, appAsking: member.appRequest !== null } : null
+    if (!showWhenAllows(readShowWhen(node.props), visitor)) return ''
+    // A show-if condition reads the render context: a loop item's field is
+    // known here per iteration, and a query condition made the node
+    // request-dependent (rule 2c), so the request's query is in the route frame.
+    if (!showIfAllows(readShowIf(node.props), config.templateContext)) return ''
+
     const specialRenderer = resolveSpecialRenderer(def)
     if (specialRenderer) return specialRenderer(node, config, acc, renderNode)
   }

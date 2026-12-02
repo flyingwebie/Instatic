@@ -3,7 +3,8 @@
  *
  * Public API:
  *
- *   importHtml(source)   — parse → harvest → strip → walk; the single entry point.
+ *   importHtml(source, options?) — parse → inline SVG sprites → harvest → strip → walk;
+ *                          the single entry point.
  *   importProjectionHtml — uid-preserving God Mode projection import (patch /
  *                          create / delete against a base subtree + diff report).
  *   parseHtml(source)    — DOMParser wrapper (browser / test polyfill).
@@ -24,7 +25,8 @@
  * Internal files import each other via relative paths.
  */
 
-export type {  ImportFragment, ImportResult } from './walkAndMap'
+export type { ImportFragment, ImportHtmlOptions, ImportResult } from './walkAndMap'
+export type { SvgSpriteLoader } from './svgSprites'
 
 export { parseHtml } from './parseHtml'
 export { stripUnsafe } from './stripUnsafe'

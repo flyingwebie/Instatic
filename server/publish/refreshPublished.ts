@@ -10,6 +10,8 @@ import {
   renderPublishedDataRowTemplate,
 } from './publicRenderer'
 import { applyPublishedHtmlPipeline } from './publishedHtmlPipeline'
+import { getAccessIndex, pageAudience } from './accessGate'
+import { getPublishedPageSnapshotById } from '../repositories/publish'
 import { getPublishVersion, withPublishLock } from './publishState'
 import { invalidateRenderCache } from './renderCache'
 import {
@@ -64,7 +66,8 @@ export function refreshPublishedHtml(
                 { db, url, publishVersion: version },
               )
         if (!rendered) continue
-        const html = await applyPublishedHtmlPipeline(rendered, db)
+        // The inventory above lists public routes only, so this render is public.
+        const html = await applyPublishedHtmlPipeline(rendered, db, 'public')
         if (uploadsDir) {
           const dir = getSlotDir(uploadsDir, await getActiveSlot(uploadsDir))
           for (const file of [
@@ -91,6 +94,47 @@ export function refreshPublishedHtml(
   })
 }
 
+/**
+ * Re-run the publish pipeline for every published page behind an access
+ * rule. Such a page is never baked, so nothing is written: the run exists so
+ * plugins that may read members (the only ones a `member` render reaches)
+ * catch up on it, as they do for public pages through the bake. Returns how
+ * many pages went through the pipeline.
+ */
+async function rerunProtectedPages(db: DbClient): Promise<number> {
+  const { rows } = await db<{ id: string }>`
+    select id
+    from data_rows
+    where branch_id = 'main'
+      and table_id = 'pages'
+      and status = 'published'
+      and deleted_at is null
+    order by created_at asc
+  `
+  const accessIndex = await getAccessIndex(db, getPublishVersion())
+  // Synthetic URL: the renderer needs one for pagination and route bindings.
+  const url = new URL('http://localhost/__republish')
+  let count = 0
+  for (const row of rows) {
+    try {
+      const snapshot = await getPublishedPageSnapshotById(db, row.id)
+      if (!snapshot) continue
+      const page = snapshot.site.pages.find((candidate) => candidate.id === snapshot.pageRowId)
+      if (pageAudience(accessIndex, page) !== 'member') continue
+      const rendered = await renderPublishedSnapshot(snapshot, { db, url })
+      await applyPublishedHtmlPipeline(rendered, db, 'member')
+      count++
+    } catch (err) {
+      console.error(`[publish:refresh] protected page "${row.id}" failed to re-render:`, err)
+    }
+  }
+  return count
+}
+
+/**
+ * Rebuild every public route's baked HTML, then re-run the pipeline for the
+ * members-only pages (which are never baked). Returns the total count.
+ */
 export async function refreshAllPublishedHtml(
   db: DbClient,
   origin: string,
@@ -106,11 +150,12 @@ export async function refreshAllPublishedHtml(
     })
     paths.push(...page.routes.map((route) => route.path))
   }
-  return (
+  const refreshed = (
     await refreshPublishedHtml(db, uploadsDir, {
       paths,
       origin,
       revision: first.revision,
     })
   ).count
+  return refreshed + (await rerunProtectedPages(db))
 }

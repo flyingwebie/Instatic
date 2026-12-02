@@ -6,7 +6,8 @@ import { createSqliteClient } from '../../db/sqlite'
 import { pgMigrations } from '../../db/migrations-pg'
 import { sqliteMigrations } from '../../db/migrations-sqlite'
 import { runMigrations } from '../../db/runMigrations'
-import { createPluginRecord, installPlugin, listPluginRecords, setPluginSettings, updatePluginRecord } from '../plugins'
+import { installPlugin, setPluginSettings } from '../plugins'
+import { createPluginRecord, listPluginRecords, updatePluginRecord } from '../pluginRecords'
 
 const postgresUrl = process.env.TEST_POSTGRES_URL
 
@@ -57,7 +58,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
     it('finds a saved generation checkpoint by field and updates it without duplication', async () => {
       await createPluginRecord(db, {
         id: 'checkpoint', pluginId: manifest.id, resourceId: 'state',
-        data: { key: 'pending', value: JSON.stringify({ offset: 3 }) },
+        data: { key: 'pending', value: JSON.stringify({ offset: 3 }) }, uniqueKey: null,
       })
       const first = await listPluginRecords(db, manifest.id, 'state', { filter: { key: 'pending' } })
       expect(first.totalCount).toBe(1)
@@ -65,7 +66,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
 
       await updatePluginRecord(db, {
         id: first.records[0]!.id, pluginId: manifest.id, resourceId: 'state',
-        data: { key: 'pending', value: JSON.stringify({ offset: 6 }) },
+        data: { key: 'pending', value: JSON.stringify({ offset: 6 }) }, uniqueKey: null,
       })
       const second = await listPluginRecords(db, manifest.id, 'state', { filter: { key: { eq: 'pending' } } })
       expect(second.totalCount).toBe(1)
@@ -76,7 +77,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       for (const [id, generation, path] of [
         ['a', 'current', '/a'], ['b', 'obsolete', '/b'], ['c', 'current', '/c'],
       ]) {
-        await createPluginRecord(db, { id, pluginId: manifest.id, resourceId: 'documents', data: { generation, path } })
+        await createPluginRecord(db, { id, pluginId: manifest.id, resourceId: 'documents', data: { generation, path }, uniqueKey: null })
       }
       const page = await listPluginRecords(db, manifest.id, 'documents', {
         filter: { generation: 'current' }, orderBy: { path: 'asc' }, limit: 1, offset: 1,

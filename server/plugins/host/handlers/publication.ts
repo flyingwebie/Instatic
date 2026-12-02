@@ -7,7 +7,7 @@ import {
   renderPluginPublishedDocument,
 } from '../../../publish/pluginPublication'
 import { refreshPublishedHtml } from '../../../publish/refreshPublished'
-import { assertHostPluginPermission, getPluginUploadsDir } from '../registry'
+import { assertHostPluginPermission, getPluginHostContext } from '../registry'
 
 export async function handlePublicationList(
   msg: ApiCallFor<'cms.publication.list'>,
@@ -42,6 +42,6 @@ export async function handlePublicationRefresh(
   replyApiOk(
     msg.pluginId,
     msg.correlationId,
-    await refreshPublishedHtml(db, getPluginUploadsDir(), msg.args[0]),
+    await refreshPublishedHtml(db, getPluginHostContext()?.uploadsDir, msg.args[0]),
   )
 }

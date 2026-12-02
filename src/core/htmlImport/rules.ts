@@ -19,11 +19,12 @@
  */
 
 import { PROJECTION_TAGS } from '@core/publisher'
-import { normalizeImportedText } from './text'
+import { hasElementChild, isTextLeaf, normalizeImportedText, textLeafContent } from './text'
 import { normalizeIdentifierValue } from '@core/utils/identifier'
 import { attr, normalizedAttr, numberAttr } from './attrReaders'
 import { mapLoopProps, mapOutletProps } from './instaticDialect'
 import { normalizeAnchorTarget } from '@core/htmlAttributes'
+import { memberFormAction, PAIR_FORM_ACTION } from '@core/members'
 
 export interface ImportRule {
   /** CSS selector tested via `el.matches()`. */
@@ -47,55 +48,6 @@ export interface ImportRule {
    * same invariant.
    */
   locked?: boolean
-}
-
-/** True when the element has at least one element (non-text) child. */
-function hasElementChild(el: Element): boolean {
-  return el.children.length > 0
-}
-
-/**
- * True when the element's only ELEMENT children are `<br>` line breaks —
- * `<h2>Get the<br>file-based</h2>`. base.text renders authored newlines as
- * `<br>` (`textToBreakHtml`), so this shape maps back to a single base.text
- * with `\n` in its `text` prop instead of a container wrapping three nodes.
- */
-function onlyLineBreakChildren(el: Element): boolean {
-  if (el.children.length === 0) return false
-  return Array.from(el.children).every((child) => child.tagName.toLowerCase() === 'br')
-}
-
-/**
- * Reassemble a text-with-breaks element into a `\n`-separated string:
- * text nodes verbatim, each `<br>` a newline, each line whitespace-collapsed
- * the way `normalizeImportedText` collapses plain text.
- */
-function textWithLineBreaks(el: Element): string {
-  let out = ''
-  for (const child of Array.from(el.childNodes)) {
-    // 1 = ELEMENT_NODE, 3 = TEXT_NODE (numeric so no `Node` global is needed)
-    if (child.nodeType === 1 && (child as Element).tagName.toLowerCase() === 'br') {
-      out += '\n'
-    } else if (child.nodeType === 3) {
-      out += child.textContent ?? ''
-    }
-  }
-  return out
-    .split('\n')
-    .map((line) => normalizeImportedText(line))
-    .join('\n')
-}
-
-/** True when the element should map to base.text (no children, or only `<br>`s). */
-function isTextLeaf(el: Element): boolean {
-  return !hasElementChild(el) || onlyLineBreakChildren(el)
-}
-
-/** The base.text `text` prop for a text-leaf element. */
-function textLeafContent(el: Element): string {
-  return onlyLineBreakChildren(el)
-    ? textWithLineBreaks(el)
-    : normalizeImportedText(el.textContent ?? '')
 }
 
 /**
@@ -123,6 +75,23 @@ const TEXT_INPUT_TYPES = [
   'file',
   'hidden',
 ] as const
+
+/**
+ * The SVG's markup minus its root `class`. The class names ride on the node's
+ * classIds like every element's, and the publisher (and canvas) put them back
+ * on the root; storing them in the markup too emitted `class="icon icon"`.
+ */
+function svgMarkupWithoutClass(el: Element): string {
+  if (!el.hasAttribute('class')) return el.outerHTML
+  const copy = el.cloneNode(true) as Element
+  copy.removeAttribute('class')
+  return copy.outerHTML
+}
+
+/** A bare `#`: the conventional "link to nowhere" a script wires up. */
+function isPlaceholderHref(href: string): boolean {
+  return href.trim() === '#'
+}
 
 const IMAGE_LOADING_VALUES = ['lazy', 'eager'] as const
 const IMAGE_DECODING_VALUES = ['async', 'sync', 'auto'] as const
@@ -170,7 +139,7 @@ function normalizeFormMethod(el: Element): 'get' | 'post' | 'dialog' {
 }
 
 function submitLabel(el: Element): string {
-  const label = attr(el, 'value') || normalizeImportedText(el.textContent ?? '')
+  const label = el.tagName.toLowerCase() === 'input' ? attr(el, 'value') : normalizeImportedText(el.textContent ?? '')
   return label || 'Submit'
 }
 
@@ -256,20 +225,29 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
   {
     match: 'form',
     map: (el) => {
-      const mode = normalizedAttr(el, 'data-instatic-form-mode') === 'cms' ? 'cms' : 'custom'
+      const declaredMode = normalizedAttr(el, 'data-instatic-form-mode')
+      const mode = declaredMode === 'cms' || declaredMode === 'member' ? declaredMode : 'custom'
+      // A member form posts to `/_instatic/members/<action>`; the action is its identity.
+      const memberAction = mode === 'member' ? attr(el, 'action').replace(/^\/_instatic\/members\//, '') : ''
+      const knownMemberAction = memberFormAction(mode === 'member' && el.hasAttribute('data-instatic-pair-form') ? PAIR_FORM_ACTION : memberAction)
       const redirectUrl = attr(el, 'data-instatic-success-redirect')
-      const successMessage = attr(el, 'data-instatic-success-message')
+      // A member form without its own message gets its action's wording (the
+      // text the Properties panel sets when the action is picked), not the
+      // generic form default. Signing out has none, so its message is empty.
+      const authoredMessage = attr(el, 'data-instatic-success-message')
+      const successMessage = authoredMessage || knownMemberAction?.successMessage
       return {
         moduleId: 'base.form',
         props: {
           mode,
           formId: formIdentifier(el),
           targetTableId: mode === 'cms' ? attr(el, 'data-instatic-target-table') : '',
-          action: attr(el, 'action'),
+          ...(knownMemberAction ? { memberAction } : {}),
+          action: mode === 'member' ? '' : attr(el, 'action'),
           method: normalizeFormMethod(el),
           successBehavior: redirectUrl ? 'redirect' : 'message',
           redirectUrl,
-          ...(successMessage ? { successMessage } : {}),
+          ...(successMessage !== undefined ? { successMessage } : {}),
         },
       }
     },
@@ -392,6 +370,8 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
             label: submitLabel(el),
             disabled: el.hasAttribute('disabled'),
             formId: optionalFormIdentifier(el),
+            name: attr(el, 'name'),
+            value: attr(el, 'value'),
           },
         }
       }
@@ -433,6 +413,10 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
   // href and target. The `btn` class rides along as a classId, so the swap does
   // not change how the element is styled.
   //
+  // A `.btn` anchor whose href is a bare `#` stays a link too: base.button
+  // reads `#` as "no link" and renders a `<button>`, but the source element is
+  // an `<a>` that scripts and selectors (`a.btn`, `[href="#"]`) target.
+  //
   // `target` is normalised, not copied: an empty attribute, `_top` or a named
   // frame is not in `AnchorTargetSchema`. Preserve the intended browsing
   // context here instead of relying on the publisher's default-target repair.
@@ -443,7 +427,7 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
       const href = el.getAttribute('href') ?? ''
       const target = normalizeAnchorTarget(el.getAttribute('target'))
 
-      return hasElementChild(el)
+      return hasElementChild(el) || isPlaceholderHref(href)
         ? { moduleId: 'base.link', props: { text, href, target } }
         : { moduleId: 'base.button', props: { label: text, href, target } }
     },
@@ -476,7 +460,7 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
     map: (el) => ({
       moduleId: 'base.svg',
       props: {
-        svg: el.outerHTML,
+        svg: svgMarkupWithoutClass(el),
         title: el.getAttribute('aria-label') ?? '',
       },
     }),
@@ -523,6 +507,8 @@ export const HTML_TO_MODULE_RULES: ImportRule[] = [
             label: submitLabel(el),
             disabled: el.hasAttribute('disabled'),
             formId: optionalFormIdentifier(el),
+            name: attr(el, 'name'),
+            value: attr(el, 'value'),
           },
         }
       }

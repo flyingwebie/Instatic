@@ -74,9 +74,10 @@ export async function handlePublishRoutes(
     })
     // The phase split shows in the browser's DevTools Timing tab, so a slow
     // publish on a given install can be diagnosed without server access.
+    const { timings, ...body } = result
     return jsonResponse(
-      { publishedPages: result.publishedPages },
-      { headers: { 'server-timing': formatServerTiming(result.timings) } },
+      body,
+      { headers: { 'server-timing': formatServerTiming(timings) } },
     )
   }
 

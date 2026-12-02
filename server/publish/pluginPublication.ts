@@ -8,7 +8,8 @@ import type {
 } from '@core/plugin-sdk'
 import { contentHash } from '../branches/contentHash'
 import { listPublishedRouteCandidates } from '../repositories/publication'
-import { resolvePublicRoute } from './publicRouter'
+import { resolvePublicRoute, resolvedRouteRules } from './publicRouter'
+import { getAccessIndex } from './accessGate'
 import {
   renderPublishedSnapshot,
   renderPublishedDataRowTemplate,
@@ -44,6 +45,7 @@ function inventory(db: DbClient): Promise<PublicationListResult> {
 
 async function loadInventory(db: DbClient): Promise<PublicationListResult> {
   const version = getPublishVersion()
+  const accessIndex = await getAccessIndex(db, version)
   const candidates = await listPublishedRouteCandidates(db)
   const revision = contentHash(candidates)
   const templateRevision = contentHash(
@@ -77,6 +79,9 @@ async function loadInventory(db: DbClient): Promise<PublicationListResult> {
       new URL(path, 'https://publication.invalid'),
     )
     if (resolution.kind !== 'page' && resolution.kind !== 'row') continue
+    // Members-only routes are not public publication: they are never baked,
+    // and a plugin without `members.read` must not render or list them.
+    if (resolvedRouteRules(accessIndex, resolution, path).length > 0) continue
     const id =
       resolution.kind === 'page'
         ? resolution.snapshot.pageRowId

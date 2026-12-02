@@ -41,7 +41,7 @@ export function bumpPublishVersion(): number {
   const version = ++publishVersion
   // Post-commit notification is asynchronous: listeners must never keep the
   // publish lock held while performing their own host calls or publications.
-  void hookBus.emit('publication.changed', { version })
+  void hookBus.emit('publication.changed', { version }, 'everyone')
   return version
 }
 

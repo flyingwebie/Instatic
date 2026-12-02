@@ -80,7 +80,10 @@ export async function tryServePluginSiteRoute(
       path: route.path,
       scope: 'site',
       request: req,
+      // Visitor-facing routes run anonymously: no admin, member or app identity.
       user: null,
+      member: null,
+      app: null,
     })
     if (response.status !== 404) return response
   }

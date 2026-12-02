@@ -24,22 +24,27 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
+    # The SQLite and Postgres bridge tests need a real Postgres they may wipe.
+    # The plugin-record suite creates its own throwaway databases on it.
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16
         env:
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_PASSWORD: postgres
           POSTGRES_DB: instatic_plugin_test
         ports:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d instatic_plugin_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
-      TEST_POSTGRES_URL: postgres://postgres@127.0.0.1:5432/instatic_plugin_test
+      INSTATIC_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/instatic_plugin_test
+      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/instatic_plugin_test
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
 
@@ -48,6 +53,9 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Check tagged changelog section
+        run: bun scripts/release-notes.ts "$RELEASE_TAG" > /dev/null
 
       - name: Build
         run: bun run build
@@ -67,7 +75,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
 
@@ -83,10 +91,10 @@ jobs:
           echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -94,7 +102,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ steps.version.outputs.owner }}/instatic
           tags: |
@@ -103,7 +111,7 @@ jobs:
             type=raw,value=latest
 
       - name: Build and push image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
@@ -115,17 +123,44 @@ jobs:
             INSTATIC_REVISION=${{ github.sha }}
             INSTATIC_CREATED=${{ steps.version.outputs.created }}
 
+  release:
+    name: Create GitHub Release
+    needs: image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+
+      - name: Create release from tagged changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$RELEASE_TAG" --jq .body > "$RUNNER_TEMP/generated-notes.md"
+          bun scripts/release-notes.ts "$RELEASE_TAG" "$RUNNER_TEMP/generated-notes.md" > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$RELEASE_TAG" --verify-tag \
+            --title "Instatic ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/release-notes.md"
+
   server-artifacts:
     name: Publish Server Artifacts
     # macOS arm64 runner cross-compiles every supported target from one machine.
-    runs-on: macos-14
+    # Pinned to a release GitHub still hosts: `macos-14` was retired, and a
+    # retired label cancels this job after the image is already published.
+    runs-on: macos-15
     timeout-minutes: 30
     needs:
-      - verify
       - image
+      - release
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
 
@@ -141,18 +176,6 @@ jobs:
       - name: Build server artifacts
         run: bun run release:server-artifacts -- --all --version "${{ needs.image.outputs.version }}"
 
-      - name: Create release if missing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            exit 0
-          fi
-          gh release create "$RELEASE_TAG" \
-            --title "Instatic ${{ needs.image.outputs.version }}" \
-            --generate-notes
-
       - name: Upload server artifacts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,11 +189,11 @@ jobs:
     name: Publish Release Bundle
     runs-on: ubuntu-latest
     needs:
-      - verify
       - image
+      - release
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
 
@@ -182,18 +205,6 @@ jobs:
 
       - name: Build release bundle
         run: bun run release:bundle -- "${{ needs.image.outputs.version }}"
-
-      - name: Create release if missing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            exit 0
-          fi
-          gh release create "$RELEASE_TAG" \
-            --title "Instatic ${{ needs.image.outputs.version }}" \
-            --generate-notes
 
       - name: Upload release bundle
         env:
