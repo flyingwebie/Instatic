@@ -2,8 +2,8 @@
  * Plugin storage on Postgres, across two connection pools, as two server
  * instances have (each instance runs its own worker for a plugin, so two
  * deliveries of one webhook can land on different instances). Runs when
- * `INSTATIC_TEST_POSTGRES_URL` names a database the tests may wipe, as CI's
- * test job does (`.github/workflows/ci.yml`). Locally:
+ * `INSTATIC_TEST_POSTGRES_URL` names a database the tests may wipe, for example a
+ * throwaway local Postgres. Locally:
  *
  *   initdb -D /tmp/pg -U postgres -A trust
  *   pg_ctl -D /tmp/pg -o "-p 55439 -c unix_socket_directories=''" start

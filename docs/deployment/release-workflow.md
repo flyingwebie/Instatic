@@ -21,7 +21,7 @@ Release flow:
 1. Keep `main` releasable.
 2. Update deployment docs that intentionally pin the semver image tag.
 3. Tag a version, e.g. `v0.0.1`.
-4. GitHub Actions runs `bun run build`, `bun test`, and `bun run lint`.
+4. GitHub Actions checks the tagged changelog section and runs `bun run build`. On this fork, `bun test` and `bun run lint` run locally before a PR merges; the fork has no test, lint, or E2E workflows.
 5. GitHub Actions builds `Dockerfile`.
 6. GitHub Actions pushes the semver image, minor image, and `latest` to GHCR.
 7. GitHub Actions creates the release page from the matching dated section in the tagged `CHANGELOG.md`, appends GitHub’s new contributor credits and comparison link when available, then uploads the release bundle and server downloads.
@@ -40,7 +40,7 @@ The decision reads the PR title, so PR titles must stay Conventional Commits. To
 
 After tagging, the workflow calls `.github/workflows/release.yml` directly (a tag pushed with `GITHUB_TOKEN` does not trigger other workflows). Pushing a `v*.*.*` tag by hand still runs `release.yml` the old way, for re-running a failed release.
 
-Open the repository's [Auto Release workflow](https://github.com/flyingwebie/Instatic/actions/workflows/auto-release.yml). Wait for **Verify** and **Publish GHCR Image** to succeed. The image job publishes:
+Open the repository's [Auto Release workflow](https://github.com/flyingwebie/Instatic/actions/workflows/auto-release.yml). Wait for **Verify** (changelog check + build) and **Publish GHCR Image** to succeed. The image job publishes:
 
 ```txt
 ghcr.io/flyingwebie/instatic:<version>

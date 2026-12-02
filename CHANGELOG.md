@@ -6,6 +6,18 @@ This project is pre-1.0. Breaking changes may appear in minor or patch releases 
 
 ## Unreleased
 
+## 0.0.31 - 2026-12-02
+
+Publishes the 0.0.30 upstream sync, whose release stopped at verification and published no image.
+
+### Bug fixes
+
+- A Postgres migration test compared applied migrations in alphabetical order. The fork's migrations are deliberately not alphabetical (`033_media_upload_policy` runs before upstream's `032_mail`), so the test now compares them as a set.
+
+### Maintenance
+
+- The fork no longer runs test, lint or E2E workflows. Releases still check the changelog section and build the app before publishing the GHCR image, server downloads and release bundle. Tests and lint run locally before merging.
+
 ## 0.0.30 - 2026-12-02
 
 This release brings the fork up to date with upstream [CoreBunch/Instatic](https://github.com/CoreBunch/Instatic) 0.0.24. Upstream's notes for 0.0.22, 0.0.23 and 0.0.24 follow. The fork's own features (media upload types and PDF previews, the `instatic` CLI, per-file code sync, faster publishing) are kept. The upstream database migrations run on top of the fork's own: the fork's `031_plugin_json_values`, `032_data_tables_created_by_plugin` and `033_media_upload_policy` stay applied, and upstream's `032_mail` to `046_disabled_mail_templates` are added after them.
