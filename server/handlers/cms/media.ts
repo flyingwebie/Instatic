@@ -19,6 +19,11 @@
  *                                                  permitted on already-trashed
  *                                                  assets) and removes the file
  *                                                  (`media.delete`)
+ *   POST   /admin/api/cms/media/lookup         — which content hashes the library
+ *                                                  already holds (Site Import
+ *                                                  reuses those files)
+ *                                                  body: { contentHashes: string[] }
+ *                                                  (`media.read`)
  *   POST   /admin/api/cms/media/:id/restore    — restore a soft-deleted asset
  *                                                  (`media.write`)
  *   POST   /admin/api/cms/media/:id/replace    — overwrite the bytes for an asset
@@ -46,6 +51,7 @@ import { requireCapability } from '../../auth/authz'
 import {
   assignAssetToFolders,
   deleteMediaAsset,
+  findMediaAssetsByContentHash,
   getMediaAsset,
   listMediaAssets,
   restoreMediaAsset,
@@ -74,6 +80,7 @@ import {
 } from '@core/media-types'
 import { removeMediaAssetFiles } from './mediaVariants'
 import { materializeAssetListForClient } from '../../publish/mediaPresentation'
+import { CmsMediaLookupRequestSchema } from '@core/persistence/responseSchemas'
 
 const MEDIA_PREFIX = `${CMS_API_PREFIX}/media`
 
@@ -92,7 +99,7 @@ function readQueryFlag(url: URL, key: string): boolean {
   return value === '1' || value === 'true'
 }
 
-const UpdateMediaMetadataBodySchema = Type.Object({
+export const UpdateMediaMetadataBodySchema = Type.Object({
   filename: Type.Optional(Type.String()),
   altText: Type.Optional(Type.String()),
   caption: Type.Optional(Type.String()),
@@ -123,6 +130,11 @@ function buildMetadataPatch(body: { filename?: string; altText?: string; caption
 // Per-route handlers
 // ─────────────────────────────────────────────────────────────────────────────
 
+export const AssignFoldersBodySchema = Type.Object({
+  add: Type.Optional(Type.Array(Type.String())),
+  remove: Type.Optional(Type.Array(Type.String())),
+})
+
 async function handleListMedia(req: Request, db: DbClient): Promise<Response> {
   const user = await requireCapability(req, db, 'media.read')
   if (user instanceof Response) return user
@@ -151,6 +163,19 @@ async function handleListMedia(req: Request, db: DbClient): Promise<Response> {
   // CDN URL transformer is registered).
   const materialized = await materializeAssetListForClient(assets)
   return jsonResponse({ assets: materialized })
+}
+
+/** `MEDIA_LOOKUP_MAX_HASHES` quoted 64-character hashes are about 670 KB of JSON. */
+const MAX_LOOKUP_BODY_BYTES = 1024 * 1024
+
+async function handleLookupMedia(req: Request, db: DbClient): Promise<Response> {
+  const user = await requireCapability(req, db, 'media.read')
+  if (user instanceof Response) return user
+
+  const body = await readValidatedBody(req, CmsMediaLookupRequestSchema, { maxBytes: MAX_LOOKUP_BODY_BYTES })
+  if (!body) return badRequest('Invalid request body')
+  const matches = await findMediaAssetsByContentHash(db, body.contentHashes)
+  return jsonResponse({ matches })
 }
 
 async function handleUploadMedia(req: Request, db: DbClient): Promise<Response> {
@@ -203,7 +228,7 @@ async function handleReadUploadPolicy(req: Request, db: DbClient): Promise<Respo
   })
 }
 
-const UploadPolicyBodySchema = Type.Object({
+export const UploadPolicyBodySchema = Type.Object({
   allowedMimes: Type.Array(Type.String()),
 })
 
@@ -275,10 +300,6 @@ async function handleAssignMediaFolders(
   const user = await requireCapability(req, db, 'media.write')
   if (user instanceof Response) return user
 
-  const AssignFoldersBodySchema = Type.Object({
-    add: Type.Optional(Type.Array(Type.String())),
-    remove: Type.Optional(Type.Array(Type.String())),
-  })
   const body = await readValidatedBody(req, AssignFoldersBodySchema)
   if (!body) return badRequest('Invalid request body')
   const add = body.add ?? []
@@ -347,13 +368,14 @@ async function handleDeleteMedia(
 
 const ID_PATTERN = '(?<id>[^/]+)'
 
-const MEDIA_ROUTES: readonly Route<[]>[] = [
+export const MEDIA_ROUTES: readonly Route<[]>[] = [
   { method: 'GET', pattern: MEDIA_PREFIX, handler: handleListMedia },
   { method: 'POST', pattern: MEDIA_PREFIX, handler: handleUploadMedia },
   // Declared ahead of the `:id` routes: `upload-policy` is a literal segment
   // that would otherwise be captured as an asset id by a same-method route.
   { method: 'GET', pattern: `${MEDIA_PREFIX}/upload-policy`, handler: handleReadUploadPolicy },
   { method: 'PUT', pattern: `${MEDIA_PREFIX}/upload-policy`, handler: handleWriteUploadPolicy },
+  { method: 'POST', pattern: `${MEDIA_PREFIX}/lookup`, handler: handleLookupMedia },
   {
     method: 'POST',
     pattern: new RegExp(`^${MEDIA_PREFIX}/${ID_PATTERN}/restore$`),

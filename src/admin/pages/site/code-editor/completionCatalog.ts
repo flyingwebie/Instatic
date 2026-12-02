@@ -13,7 +13,7 @@
 import type { SiteCustomProperty } from '@core/cssProjection'
 import type { DataMetaTable } from '@core/data/schemas'
 import type { LoopSourceField } from '@core/loops/types'
-import { loopMetadataFields } from '@admin/shared/DataBindingPicker'
+import { loopMetadataFields, type SystemSourceId } from '@admin/shared/DataBindingPicker'
 
 export interface ClassNameCompletion {
   name: string
@@ -26,7 +26,7 @@ export interface ClassNameCompletion {
 export type TokenFieldCompletion = Pick<LoopSourceField, 'id' | 'label'>
 
 export interface TokenSystemSource {
-  id: 'page' | 'site' | 'route'
+  id: SystemSourceId
   label: string
   fields: TokenFieldCompletion[]
 }

@@ -22,7 +22,7 @@
  *
  * Modes:
  *   - DETACHED (default; tests, and the window before the socket connects):
- *     docs live locally, seeded from the loaded site. Everything works
+ *     docs live locally, seeded on first use from the loaded site. Everything works
  *     single-user with no transport.
  *   - CONNECTED (editor runtime): `connectCollabProvider` rebinds every doc
  *     through the CollabProvider — empty docs that the SERVER seeds (the
@@ -31,39 +31,29 @@
  */
 import * as Y from 'yjs'
 import type { Patches } from 'mutative'
-import type { Page, SiteDocument } from '@core/page-tree'
-import type { VisualComponent } from '@core/visualComponents'
-import type { SavedLayout } from '@core/layouts'
+import type { SiteDocument } from '@core/page-tree'
 import {
   applySitePatchesToDocs,
   createCollabDocSet,
   dataMap,
-  encodeCollabDocId,
   isSiteDocId,
   LOCAL_ORIGIN,
   metaMap,
   parseCollabDocId,
-  projectComponentDoc,
-  projectLayoutDoc,
-  projectPageDoc,
-  projectSiteDoc,
   rostersMap,
-  seedComponentDoc,
-  seedLayoutDoc,
-  seedPageDoc,
-  seedSiteDoc,
   SEED_ORIGIN,
   shellMap,
   siteDocId,
   treeMap,
   type CollabDocSet,
 } from '@core/collab'
-import { assembleSiteFromShell } from './collabSiteAssembly'
-import { allDocIdsForSite, collabBranchId, notifyCollabBranchGone } from './collabBranch'
+import { projectCollabDocument } from './collabProjection'
+import { allDocIdsForSite, collabBranchId, needsSiteRosterAssembly, notifyCollabBranchGone } from './collabBranch'
+import { createDetachedCollabDocSet } from './detachedCollabDocs'
 import type { EditorStoreApi } from '@site/store/types'
 import { pruneCanvasSelectionDraft } from '../selectionSlice'
 import type { Awareness } from 'y-protocols/awareness'
-import type { CollabProvider } from '@site/collab/collabProvider'
+import type { BoundCollabDoc, CollabProvider } from '@site/collab/collabProvider'
 import {
   collabBlockToast,
   clearCollabBlockNotice,
@@ -99,6 +89,7 @@ let provider: CollabProvider | null = null
 let detachProviderReset: (() => void) | null = null
 let detachProviderStatus: (() => void) | null = null
 const pendingProjections = new Set<string>()
+const pendingSyncCompletions = new Map<string, () => void>()
 let projectionFlushScheduled = false
 /**
  * The exact store `site` object the doc world currently mirrors. Every path
@@ -168,7 +159,7 @@ function ensureManaged(docId: string, doc: Y.Doc): ManagedDoc {
   const updateHandler = (_update: Uint8Array, origin: unknown) => {
     // Local mutations already applied to the store directly; seeds mirror
     // what the store just loaded. Everything else projects back.
-    if (origin === LOCAL_ORIGIN || origin === SEED_ORIGIN) return
+    if (origin === LOCAL_ORIGIN || origin === ASSET_COMPLETION || origin === SEED_ORIGIN) return
     scheduleProjection(docId)
   }
   doc.on('update', updateHandler)
@@ -240,11 +231,14 @@ export function beginCollabWriteWatch(): () => Promise<CollabWriteReceipt> {
   return startCollabWriteWatch(async () => (provider ? provider.flush() : true))
 }
 
+const ASSET_COMPLETION = Symbol('fragment asset completion')
+
 export function applyLocalSitePatches(
   patches: Patches,
   preSite: SiteDocument,
   nextSite: SiteDocument,
   coalesceKey: string | null,
+  trackUndo = true,
 ): LocalPatchOutcome {
   const blocked = transportBlockReason(provider)
   if (blocked) return { accepted: false, reason: blocked }
@@ -290,7 +284,7 @@ export function applyLocalSitePatches(
   for (const [docId, entry] of managed) before.set(docId, entry.manager.undoStack.length)
 
   const touched = applySitePatchesToDocs(
-    patches, preSite, nextSite, decidingDocSet, LOCAL_ORIGIN, collabBranchId(),
+    patches, preSite, nextSite, decidingDocSet, trackUndo ? LOCAL_ORIGIN : ASSET_COMPLETION, collabBranchId(),
   )
   alignedSiteRef = nextSite
   if (touched.length === 0) return { accepted: true }
@@ -405,107 +399,53 @@ export function collabClearHistory(): void {
 function flushProjections(): void {
   const batch = [...pendingProjections]
   pendingProjections.clear()
+  const api = storeApi
+  const site = api?.getState().site
+  if (batch.length === 0) return
+  const completeSync = () => {
+    for (const id of batch) {
+      pendingSyncCompletions.get(id)?.()
+      pendingSyncCompletions.delete(id)
+    }
+  }
+  if (!api || !site) { completeSync(); return }
   // Site doc last — it assembles rows the row projections just refreshed.
   batch.sort((a, b) => (isSiteDocId(a) ? 1 : 0) - (isSiteDocId(b) ? 1 : 0))
-  for (const id of batch) projectDocIntoStore(id)
+  let nextSite = site
+  const context = {
+    getDoc: (docId: string) => docs.get(docId),
+    branchId: collabBranchId(),
+    bindDoc: bindDocThroughProvider,
+  }
+  for (const id of batch) nextSite = projectCollabDocument(nextSite, id, context)
+  if (nextSite === site) { completeSync(); return }
+  alignedSiteRef = nextSite
+  api.setState((draft) => {
+    draft.site = nextSite
+    if (nextSite.packageJson !== site.packageJson) draft.packageJson = nextSite.packageJson
+    if (nextSite.runtime !== site.runtime) draft.siteRuntime = nextSite.runtime
+    if (!nextSite.pages.some((p) => p.id === draft.activePageId)) {
+      draft.activePageId = nextSite.pages[0]?.id ?? null
+    }
+    // Project rows and their roster atomically before pruning selections.
+    pruneCanvasSelectionDraft(draft)
+  })
+  completeSync()
 }
 
 function scheduleProjection(docId: string): void {
   pendingProjections.add(docId)
   if (projectionFlushScheduled) return
   projectionFlushScheduled = true
-  queueMicrotask(() => {
+  const flush = () => {
     projectionFlushScheduled = false
     flushProjections()
-  })
-}
-
-function rowFromDoc(docId: string): Page | VisualComponent | SavedLayout | null {
-  const parsed = parseCollabDocId(docId)
-  if (!parsed || parsed.kind === 'site') return null
-  const doc = docs.get(docId)
-  if (!doc) return null
-  if (parsed.kind === 'page') {
-    const page = projectPageDoc(doc, parsed.rowId)
-    return page.rootNodeId ? page : null
   }
-  if (parsed.kind === 'component') {
-    const vc = projectComponentDoc(doc, parsed.rowId)
-    return vc.tree.rootNodeId ? vc : null
-  }
-  const layout = projectLayoutDoc(doc, parsed.rowId)
-  return layout.rootNodeId ? layout : null
-}
-
-function projectDocIntoStore(docId: string): void {
-  const api = storeApi
-  if (!api) return
-  const state = api.getState()
-  const site = state.site
-  if (!site) return
-  const parsed = parseCollabDocId(docId)
-  if (!parsed) return
-
-  if (parsed.kind === 'site') {
-    const doc = docs.get(docId)
-    if (!doc) return
-    const projected = projectSiteDoc(doc)
-    if (Object.keys(projected.shell).length === 0) return
-    const assembled = assembleSiteFromShell({
-      site,
-      projected,
-      branchId: collabBranchId(),
-      rowFromDoc,
-      // A roster member with an empty doc: a peer created it. Bind it; the
-      // whenSynced hook re-assembles the site once its content arrives.
-      bindRowDoc: bindDocThroughProvider,
-    })
-    if (!assembled) return
-    alignedSiteRef = assembled.site
-    api.setState((draft) => {
-      draft.site = assembled.site
-      draft.packageJson = assembled.packageJson
-      draft.siteRuntime = assembled.siteRuntime
-      if (!assembled.site.pages.some((p) => p.id === draft.activePageId)) {
-        draft.activePageId = assembled.site.pages[0]?.id ?? null
-      }
-      // A roster change can drop the whole document the selection lives in (a
-      // peer deleted the page, or an undo removed it). Prune AFTER site +
-      // activePageId land, since the pruner resolves the active tree from them.
-      pruneCanvasSelectionDraft(draft)
-    })
-    return
-  }
-
-  const row = rowFromDoc(docId)
-  const collection =
-    parsed.kind === 'page' ? 'pages' : parsed.kind === 'component' ? 'visualComponents' : 'layouts'
-  const rows = site[collection] as Array<{ id: string }>
-  const index = rows.findIndex((r) => r.id === parsed.rowId)
-  if (!row) {
-    if (index === -1) return
-    const nextRows = rows.filter((r) => r.id !== parsed.rowId)
-    const nextSite = { ...site, [collection]: nextRows } as SiteDocument
-    alignedSiteRef = nextSite
-    api.setState((draft) => {
-      draft.site = nextSite
-      pruneCanvasSelectionDraft(draft)
-    })
-    return
-  }
-  const nextRows = index === -1 ? [...rows, row] : rows.map((r, i) => (i === index ? row : r))
-  const nextSite = { ...site, [collection]: nextRows } as SiteDocument
-  alignedSiteRef = nextSite
-  api.setState((draft) => {
-    draft.site = nextSite
-    // The freshly projected row may have lost nodes — a peer deleted them, or a
-    // Y.UndoManager undo reverted their creation. Prune by tree-membership, the
-    // same way a local delete does: survivors keep their selection, dead ids
-    // (including descendants swept with a subtree) drop out, and an inline-edit
-    // session on a vanished node is closed. `pruneCanvasSelectionDraft` reads
-    // the ACTIVE tree, so it self-limits to the doc the user is looking at.
-    pruneCanvasSelectionDraft(draft)
-  })
+  // Initial sync spans thousands of socket tasks on large sites. Group those
+  // tasks over a frame while writes are gated; live edits retain microtask
+  // projection so the next local mutation reads the latest remote content.
+  if (provider && anyGateUnsynced()) setTimeout(flush, 16)
+  else queueMicrotask(flush)
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +454,7 @@ function projectDocIntoStore(docId: string): void {
 
 /**
  * Reset the doc world to mirror a freshly loaded site (or nothing). In
- * detached mode the docs are seeded locally; in connected mode every doc
+ * detached mode the docs seed locally on first use; in connected mode every doc
  * rebinds through the provider (server-seeded).
  */
 export function resetCollabDocsFromSite(site: SiteDocument | null): void {
@@ -534,6 +474,8 @@ export function resetCollabDocsFromSite(site: SiteDocument | null): void {
   // Drop any projection still queued for the OLD docs — flushing it against
   // the fresh doc set would project empty rows into the just-loaded site.
   pendingProjections.clear()
+  for (const complete of pendingSyncCompletions.values()) complete()
+  pendingSyncCompletions.clear()
   syncUndoFlags()
 
   if (!site) return
@@ -541,43 +483,7 @@ export function resetCollabDocsFromSite(site: SiteDocument | null): void {
     bindThroughProvider(allDocIdsForSite(site))
     return
   }
-  seedDetachedDocs(site)
-}
-
-function seedDetachedDocs(site: SiteDocument): void {
-  const branchId = collabBranchId()
-  const shellDocId = siteDocId(branchId)
-  const siteDoc = docs.ensure(shellDocId)
-  seedSiteDoc(siteDoc, site)
-  ensureManaged(shellDocId, siteDoc)
-  for (const page of site.pages) {
-    const docId = encodeCollabDocId({ kind: 'page', branchId, rowId: page.id })
-    const doc = docs.ensure(docId)
-    seedPageDoc(doc, page)
-    ensureManaged(docId, doc)
-  }
-  for (const vc of site.visualComponents) {
-    const docId = encodeCollabDocId({ kind: 'component', branchId, rowId: vc.id })
-    const doc = docs.ensure(docId)
-    seedComponentDoc(doc, vc)
-    ensureManaged(docId, doc)
-  }
-  for (const layout of site.layouts) {
-    const docId = encodeCollabDocId({ kind: 'layout', branchId, rowId: layout.id })
-    const doc = docs.ensure(docId)
-    seedLayoutDoc(doc, layout)
-    ensureManaged(docId, doc)
-  }
-}
-
-/** Whether the store's site already assembles the row behind `docId`. */
-function storeHoldsRow(docId: string): boolean {
-  const site = storeApi?.getState().site
-  const parsed = parseCollabDocId(docId)
-  if (!site || !parsed || parsed.kind === 'site') return false
-  const rows: readonly { id: string }[] =
-    parsed.kind === 'page' ? site.pages : parsed.kind === 'component' ? site.visualComponents : site.layouts
-  return rows.some((row) => row.id === parsed.rowId)
+  docs = createDetachedCollabDocSet(site, collabBranchId(), ensureManaged)
 }
 
 function bindDocThroughProvider(docId: string): void {
@@ -585,20 +491,24 @@ function bindDocThroughProvider(docId: string): void {
   const binding = provider.bind(docId)
   docs.set(docId, binding.doc)
   ensureManaged(docId, binding.doc)
-  const gate = registerProviderGate(docId, binding.whenSynced)
-  gate.synced = binding.synced
+  registerProjectionGate(docId, binding, true)
+}
+
+/** Writes open only after the server seed has also reached the store. */
+function registerProjectionGate(docId: string, binding: BoundCollabDoc, assembleRoster: boolean): void {
+  let resolveProjection!: () => void
+  const projected = new Promise<void>((resolve) => { resolveProjection = resolve })
+  const gate = registerProviderGate(docId, projected)
   void binding.whenSynced.then(() => {
-    gate.synced = true
+    if (docs.get(docId) !== binding.doc) { resolveProjection(); return }
+    pendingSyncCompletions.set(docId, () => {
+      gate.synced = true
+      resolveProjection()
+    })
     scheduleProjection(docId)
-    // A row doc bound on demand (a peer created the row) re-assembles the
-    // site once its content arrives — the roster projection skipped it
-    // while it was empty. A row the store already holds (every row of the
-    // HTTP-loaded site, at connect time) needs no re-assembly: its own
-    // projection above replaces it in place. Re-assembling the site once
-    // per row doc sync ran the full shell projection and its store fan-out
-    // per page on load — seconds of blocked main thread and hundreds of
-    // megabytes of garbage on a large site, enough to crash the renderer.
-    if (!isSiteDocId(docId) && !storeHoldsRow(docId)) scheduleProjection(siteDocId(collabBranchId()))
+    if (assembleRoster && needsSiteRosterAssembly(storeApi?.getState().site, docId)) {
+      scheduleProjection(siteDocId(collabBranchId()))
+    }
   })
 }
 
@@ -649,12 +559,7 @@ export function connectCollabProvider(next: CollabProvider): void {
     const rebound = next.bind(docId)
     docs.set(docId, rebound.doc)
     ensureManaged(docId, rebound.doc)
-    const gate = registerProviderGate(docId, rebound.whenSynced)
-    gate.synced = rebound.synced
-    void rebound.whenSynced.then(() => {
-      gate.synced = true
-      scheduleProjection(docId)
-    })
+    registerProjectionGate(docId, rebound, false)
   })
   const site = storeApi?.getState().site ?? null
   resetCollabDocsFromSite(site)

@@ -1,3 +1,4 @@
+import { join as joinPath, resolve as resolvePath, sep as pathSeparator } from 'node:path'
 import { tryHandleAi } from './ai/handlers'
 import { handleMcpHttp, MCP_ENDPOINT_PATH } from './ai/mcp'
 import { tryHandleMcpOAuth } from './ai/mcp/oauth/handler'
@@ -20,8 +21,14 @@ import { handleLoopRequest, isLoopRuntimeAssetPath, serveLoopRuntimeAsset } from
 import { handleHoleRequest, isHoleRuntimeAssetPath, serveHoleRuntimeAsset } from './handlers/cms/hole'
 import { handleModuleJsAssetRequest, isModuleJsAssetPath } from './handlers/cms/moduleJs'
 import { handlePublicFormRequest } from './forms/handler'
+import { handleMemberOAuthRequest } from './members/apps/handler'
+import { MEMBER_OAUTH_METADATA_PATH } from './members/apps/protocol'
+import { handleMemberRequest, MEMBERS_PATH_PREFIX } from './members/handlers'
+import { handlePublicPluginRouteRequest, PUBLIC_PLUGIN_PATH_PREFIX } from './plugins/publicRoutes'
 import { isRuntimePackagePath, tryServeRuntimePackage } from './publish/runtime/packageServer'
+import { restorePublishedRuntimeCache } from './publish/runtime/publishedCacheRestore'
 import { jsonResponse } from './http'
+import { tryServeManager } from './manager/handler'
 import { binaryResponse, toArrayBuffer } from './binary'
 import { hardenUploadResponse, serveAdminApp, serveStaticFile } from './static'
 import { registry } from '@core/module-engine'
@@ -29,6 +36,7 @@ import type { CssBundleFile, SiteCssBundleId } from '@core/publisher'
 import { buildPublishedSiteCssBundle } from './publish/siteCssBundle'
 import { mediaStorageRegistry } from '@core/plugins/mediaStorageRegistry'
 import { tryServePluginSiteRoute } from './plugins/host/siteRoutes'
+import { contentTypeForAssetPath } from './assetContentType'
 
 const VITE_DEV_URL = 'http://localhost:5173'
 
@@ -44,6 +52,10 @@ const VITE_DEV_URL = 'http://localhost:5173'
  */
 const routes: readonly RouteHandler[] = [
   tryServeHealth,
+  // Manager API — `/_instatic/manager/v1/*`. Bearer-token gated and invisible
+  // (404) unless INSTATIC_MANAGER_TOKEN is set. Matched early: it never uses
+  // the admin session and owns its namespace exclusively.
+  tryServeManager,
   // OAuth discovery, dynamic client registration, and token exchange for
   // hosted MCP clients. These endpoints are public protocol surfaces; the
   // interactive consent step remains admin-session + step-up gated.
@@ -68,6 +80,10 @@ const routes: readonly RouteHandler[] = [
   tryServeHole,
   tryServeModuleJsAsset,
   tryServePublicForm,
+  // Site members: sign-up, sign-in and account actions for published pages.
+  tryServeMembers,
+  // Plugin routes for the published site: public endpoints and member-only ones.
+  tryServePublicPluginRoute,
   tryServeRuntimeAsset,
   tryServeRuntimePackageNamespace,
   tryServeSiteCssNamespace,
@@ -184,9 +200,9 @@ function tryServeCmsApi(req: Request, runtime: ServerRuntime, _url: URL, pathnam
  * The loop runtime is a fixed CMS asset, served before the per-site
  * runtime asset lookup so the request never falls through.
  */
-function tryServeLoopRuntimeAsset(req: Request, _runtime: ServerRuntime, _url: URL, pathname: string): Response | null {
+function tryServeLoopRuntimeAsset(req: Request, _runtime: ServerRuntime, url: URL, pathname: string): Response | null {
   if (req.method !== 'GET' || !isLoopRuntimeAssetPath(pathname)) return null
-  return serveLoopRuntimeAsset()
+  return serveLoopRuntimeAsset(req, url)
 }
 
 function tryServeLoop(req: Request, runtime: ServerRuntime, url: URL, pathname: string): Promise<Response> | null {
@@ -199,9 +215,9 @@ function tryServeLoop(req: Request, runtime: ServerRuntime, url: URL, pathname: 
  * Registered before `tryServeHole` so the exact path is consumed here and
  * never falls through to the hole fragment handler.
  */
-function tryServeHoleRuntimeAsset(req: Request, _runtime: ServerRuntime, _url: URL, pathname: string): Response | null {
+function tryServeHoleRuntimeAsset(req: Request, _runtime: ServerRuntime, url: URL, pathname: string): Response | null {
   if (req.method !== 'GET' || !isHoleRuntimeAssetPath(pathname)) return null
-  return serveHoleRuntimeAsset()
+  return serveHoleRuntimeAsset(req, url)
 }
 
 /**
@@ -226,6 +242,18 @@ function tryServeModuleJsAsset(req: Request, runtime: ServerRuntime, url: URL, p
 function tryServePublicForm(req: Request, runtime: ServerRuntime, url: URL, pathname: string): Promise<Response | null> | null {
   if (!pathname.startsWith('/_instatic/form/')) return null
   return handlePublicFormRequest(req, runtime.db, url)
+}
+
+function tryServeMembers(req: Request, runtime: ServerRuntime, url: URL, pathname: string): Promise<Response> | Response | null {
+  // The discovery document of sign-in for apps sits under /.well-known, as RFC 8414 puts it.
+  if (pathname === MEMBER_OAUTH_METADATA_PATH) return handleMemberOAuthRequest(req, runtime.db, url)
+  if (!pathname.startsWith(MEMBERS_PATH_PREFIX)) return null
+  return handleMemberRequest(req, runtime.db, url)
+}
+
+function tryServePublicPluginRoute(req: Request, runtime: ServerRuntime, url: URL, pathname: string): Promise<Response> | null {
+  if (!pathname.startsWith(PUBLIC_PLUGIN_PATH_PREFIX)) return null
+  return handlePublicPluginRouteRequest(req, runtime.db, url)
 }
 
 async function tryServeRuntimeAsset(req: Request, runtime: ServerRuntime, _url: URL, pathname: string): Promise<Response | null> {
@@ -288,22 +316,6 @@ async function tryServeRuntimeAsset(req: Request, runtime: ServerRuntime, _url: 
  * is not one the publisher emits here — an allowlist, so `null` means the
  * caller 404s rather than serving active content like SVG/HTML (GHSA-5h25).
  */
-function contentTypeForAssetPath(pathname: string): string | null {
-  if (pathname.endsWith('.js') || pathname.endsWith('.mjs')) return 'text/javascript; charset=utf-8'
-  if (pathname.endsWith('.css')) return 'text/css; charset=utf-8'
-  if (pathname.endsWith('.map') || pathname.endsWith('.json')) return 'application/json; charset=utf-8'
-  if (pathname.endsWith('.png')) return 'image/png'
-  if (pathname.endsWith('.jpg') || pathname.endsWith('.jpeg')) return 'image/jpeg'
-  if (pathname.endsWith('.gif')) return 'image/gif'
-  if (pathname.endsWith('.webp')) return 'image/webp'
-  if (pathname.endsWith('.avif')) return 'image/avif'
-  if (pathname.endsWith('.woff2')) return 'font/woff2'
-  if (pathname.endsWith('.woff')) return 'font/woff'
-  if (pathname.endsWith('.ttf')) return 'font/ttf'
-  if (pathname.endsWith('.otf')) return 'font/otf'
-  return null
-}
-
 /**
  * Per-site runtime dependency cache — served from the hashed
  * `bun install` workspace under `/_instatic/runtime/cache/<hash>/<...path>`.
@@ -315,9 +327,10 @@ function contentTypeForAssetPath(pathname: string): string | null {
  * The /_instatic/runtime/cache/ namespace is exclusive: unknown paths under it
  * 404 here rather than falling through to a later matcher.
  */
-async function tryServeRuntimePackageNamespace(req: Request, _runtime: ServerRuntime, _url: URL, pathname: string): Promise<Response | null> {
+async function tryServeRuntimePackageNamespace(req: Request, runtime: ServerRuntime, _url: URL, pathname: string): Promise<Response | null> {
   if (!isRuntimePackagePath(pathname)) return null
-  return (await tryServeRuntimePackage(req, pathname)) ?? new Response('not found', { status: 404 })
+  const restore = (hash: string) => restorePublishedRuntimeCache(runtime.db, hash)
+  return (await tryServeRuntimePackage(req, pathname, restore)) ?? new Response('not found', { status: 404 })
 }
 
 /**
@@ -438,6 +451,12 @@ async function tryServeUpload(
   pathname: string,
 ): Promise<Response | null> {
   if (!runtime.uploadsDir || !pathname.startsWith('/uploads/')) return null
+  // The published slot lives under the uploads folder but is not an upload.
+  // Its pages are served through the public router, which knows who may see
+  // them; reading the baked files by path would walk around that.
+  if (isPublishedSlotUploadPath(runtime.uploadsDir, pathname)) {
+    return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+  }
   const upload = await serveStaticFile(runtime.uploadsDir, pathname.slice('/uploads'.length), req)
   if (!upload) return null
   // Defense-in-depth: even though the upload handler now writes only
@@ -464,6 +483,24 @@ async function tryServeUpload(
     })
   }
   return hardened
+}
+
+/**
+ * True when an `/uploads/…` URL would read from the published slot. Judged on
+ * the file it resolves to (the same decode-and-resolve the static handler
+ * does), so `..` segments, encoded slashes and letter case cannot dodge it.
+ */
+export function isPublishedSlotUploadPath(uploadsDir: string, pathname: string): boolean {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname.slice('/uploads'.length))
+  } catch {
+    return true // the static handler rejects a malformed path too
+  }
+  const root = resolvePath(uploadsDir)
+  const target = resolvePath(root, `.${decoded}`).toLowerCase()
+  const slot = joinPath(root, 'published').toLowerCase()
+  return target === slot || target.startsWith(`${slot}${pathSeparator}`)
 }
 
 async function tryServeAdminApp(

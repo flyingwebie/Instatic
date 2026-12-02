@@ -9,12 +9,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
-import { useEditorStore } from '@site/store/store'
+import { selectRightSidebarExpanded, useEditorStore } from '@site/store/store'
 import { HtmlPanel, HTML_PANEL_APPLY_DELAY_MS } from '@site/code-dock/html'
 import { getKeybindingForCommand } from '@admin/spotlight/keybindings'
 import { RightSidebar } from '@site/sidebars/RightSidebar'
 import '@modules/base/index'
 import '@core/loops/sources'
+
+/** The right sidebar as the editor layout mounts it (desktop, can save). */
+function LayoutRightSidebar() {
+  const expanded = useEditorStore(selectRightSidebarExpanded)
+  return <RightSidebar docked={expanded} expanded={expanded} />
+}
 
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve))
 /** Let the live-apply debounce flush. */
@@ -165,7 +171,7 @@ describe('HtmlPanel', () => {
     state().setGodModeActive(true)
     state().setPropertiesPanelMode('floating')
     state().selectNode(loopId)
-    render(<><RightSidebar mode="site" /><HtmlPanel /></>)
+    render(<><LayoutRightSidebar /><HtmlPanel /></>)
     await waitFor(() => expect(document.querySelector('.cm-editor')).toBeTruthy())
     await nextFrame()
     const view = editorView()

@@ -19,7 +19,8 @@ import { tryHandleMcpOAuth } from '../../../server/ai/mcp/oauth/handler'
 import { createOAuthAuthorizationGrant } from '../../../server/ai/mcp/oauth/store'
 import { parseOAuthAuthorizationRequest } from '../../../server/ai/mcp/oauth/schemas'
 import { createBearerConnection } from '../../../server/ai/mcp/connectors/store'
-import { generatePersonalAccessToken, hashMcpSecret } from '../../../server/ai/mcp/connectors/token'
+import { generatePersonalAccessToken } from '../../../server/ai/mcp/connectors/token'
+import { hashOpaqueToken } from '../../../server/oauth/secrets'
 import { createEditorBridgeStream } from '../../../server/ai/mcp/editorBridge'
 import { resolveBridgeToolResult } from '../../../server/ai/runtime'
 import { EXIT, parseBatch, runCli, type CliIo } from './cli'
@@ -46,7 +47,7 @@ beforeEach(async () => {
     userId,
     label: 'CLI test',
     capabilities: [...CAPABILITIES],
-    tokenHash: await hashMcpSecret(token),
+    tokenHash: await hashOpaqueToken(token),
   })
   configDir = await mkdtemp(join(tmpdir(), 'instatic-cli-'))
 })

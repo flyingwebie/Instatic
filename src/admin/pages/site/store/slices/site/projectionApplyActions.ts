@@ -20,11 +20,8 @@
  * same reason (a whole-tree reindex touches every node's draft).
  */
 import { pruneCanvasSelectionDraft } from '../selectionSlice'
-import {
-  createStyleRuleOrderAllocator,
-  indexStyleRulesByName,
-  linkImportedClassNames,
-} from './importLinking'
+import { createStyleRuleOrderAllocator } from '@core/page-tree'
+import { indexStyleRulesByName, linkImportedClassNames } from '@core/siteImport'
 import type { SiteSlice, SiteSliceHelpers } from './types'
 
 type ProjectionApplyActions = Pick<SiteSlice, 'applyProjectionImport'>
