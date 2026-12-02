@@ -1,7 +1,6 @@
 /**
  * Plugin record storage on Postgres. Runs when `INSTATIC_TEST_POSTGRES_URL`
- * names a database the tests may wipe, as CI's test job does
- * (`.github/workflows/ci.yml`). Locally:
+ * names a database the tests may wipe. Locally:
  *
  *   initdb -D /tmp/pg -U postgres -A trust
  *   pg_ctl -D /tmp/pg -o "-p 55439 -c unix_socket_directories=''" start

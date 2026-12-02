@@ -24,24 +24,9 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    # The SQLite and Postgres bridge tests need a real Postgres they may wipe.
-    # The plugin-record suite creates its own throwaway databases on it.
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: instatic_plugin_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d instatic_plugin_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      INSTATIC_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/instatic_plugin_test
-      TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/instatic_plugin_test
+    # The fork runs no test CI. This job only stops a release whose changelog
+    # section is missing or whose app does not typecheck and build; tests and
+    # lint run locally before merging (see docs/deployment/release-workflow.md).
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -59,12 +44,6 @@ jobs:
 
       - name: Build
         run: bun run build
-
-      - name: Test
-        run: bun test
-
-      - name: Lint
-        run: bun run lint
 
   image:
     name: Publish GHCR Image

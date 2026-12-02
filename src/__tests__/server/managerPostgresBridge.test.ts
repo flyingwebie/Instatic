@@ -173,7 +173,10 @@ describe.skipIf(!POSTGRES_URL)('Manager API: SQLite and Postgres', () => {
     await runMigrations(target.db, pgMigrations)
     await importSqliteIntoPostgres(url, file)
     const applied = await target.db<{ id: string }>`select id from schema_migrations order by id`
-    expect(applied.rows.map((row) => row.id)).toEqual(older.map((migration) => migration.id))
+    // Compare as sets: migration IDs are not in lexical order (the fork's
+    // 031-033 precede upstream's 032_mail), so `order by id` differs from
+    // array order.
+    expect(applied.rows.map((row) => row.id).sort()).toEqual(older.map((migration) => migration.id).sort())
     await runMigrations(target.db, pgMigrations)
     const after = await target.db<{ id: string }>`select id from schema_migrations order by id`
     expect(after.rows).toHaveLength(pgMigrations.length)

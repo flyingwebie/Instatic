@@ -1,7 +1,7 @@
 /**
  * The mail queue on Postgres, with two workers on two connection pools, as
  * two server instances have. Runs when `INSTATIC_TEST_POSTGRES_URL` names a
- * database the tests may wipe, as CI's test job does (`.github/workflows/ci.yml`).
+ * database the tests may wipe, for example a throwaway local Postgres.
  * Locally:
  *
  *   initdb -D /tmp/pg -U postgres -A trust
