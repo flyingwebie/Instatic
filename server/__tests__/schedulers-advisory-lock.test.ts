@@ -14,8 +14,8 @@ import { tickPluginScheduler } from '../plugins/scheduler'
  * two instances double-firing. Two things are verified:
  *
  *   1. Behaviorally — each tick runs end-to-end against a real (migrated)
- *      SQLite client. SQLite has no `pg_try_advisory_lock`, so the shared
- *      module's fallthrough must return a usable token and let the body run.
+ *      SQLite client. SQLite is single-process, so the shared module takes no
+ *      lock and must let the body run.
  *
  *   2. At the source level — neither scheduler may re-implement the lock dance
  *      (that's the duplication we removed), and each must keep its own
@@ -50,8 +50,8 @@ describe('schedulers delegate leader election to the shared module', () => {
     // The lock key must stay distinct + unchanged.
     expect(src).toContain('982410937')
     // No hand-rolled copy of the primitive may return.
-    expect(src).not.toContain('pg_try_advisory_lock')
-    expect(src).not.toContain('pg_advisory_unlock')
+    expect(src).not.toContain('pg_try_advisory')
+    expect(src).not.toContain('pg_advisory')
   })
 
   it('plugin scheduler imports the shared lock, owns no copy, keeps its key', async () => {
@@ -59,7 +59,7 @@ describe('schedulers delegate leader election to the shared module', () => {
     expect(src).toContain("from '../db/advisoryLock'")
     expect(src).toContain('withSchedulerLeaderLock')
     expect(src).toContain('712830541')
-    expect(src).not.toContain('pg_try_advisory_lock')
-    expect(src).not.toContain('pg_advisory_unlock')
+    expect(src).not.toContain('pg_try_advisory')
+    expect(src).not.toContain('pg_advisory')
   })
 })

@@ -138,7 +138,7 @@ export function startScheduler(db: DbClient): void {
  *   └── (next instance ticks next interval)
  */
 export async function tickPluginScheduler(db: DbClient): Promise<void> {
-  await withSchedulerLeaderLock(db, ADVISORY_LOCK_KEY, '[plugin-scheduler]', async () => {
+  await withSchedulerLeaderLock(db, ADVISORY_LOCK_KEY, async () => {
     const now = new Date()
     // `selectDueSchedules` already filters to enabled, un-paused schedules
     // of enabled plugins — no re-check needed here.

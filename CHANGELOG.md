@@ -6,6 +6,11 @@ From 1.0.0 on, Instatic follows semantic versioning: an upgrade within a major v
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-27
+
+- `/llms.txt` answered "Not found" on sites where a plugin provides it. The request now reaches the plugin unless the site publishes its own `llms.txt`.
+- On Postgres, scheduled publishing and plugin schedules could stop until the next restart after a busy moment such as a publish. The timer's lock could stay held on another database connection. It is now released with the transaction that took it.
+
 ## 1.0.0 - 2026-12-27
 
 This release brings the fork up to date with upstream [CoreBunch/Instatic](https://github.com/CoreBunch/Instatic) 1.0.0 (2026-12-18), and the fork now carries the same version number. The fork's own features (media upload types and PDF previews, the `instatic` CLI, per-file code sync, plugin site routes and publication access) are kept. Upstream's database migrations `047` to `053` are added after the ones already applied. Upstream's notes follow.

@@ -1919,7 +1919,7 @@ api.cms.routes.site.get('/sitemap.xml', () => ({
 }))
 ```
 
-Exact paths and a trailing wildcard are supported. Protected namespaces (`/admin`, `/uploads`, `/_instatic`, `/health`, `/.well-known`) cannot be intercepted, including encoded equivalents. Published pages, built-in endpoints, and assets win over site routes. Among plugin matches, exact/longer prefixes win; a 404 falls through. Different plugins cannot register the same pattern. Ordinary HEAD handling is inherited from the router. Use an authenticated runtime route for exports that should not be public.
+Exact paths and a trailing wildcard are supported. Protected namespaces (`/admin`, `/uploads`, `/_instatic`, `/health`, `/.well-known`) cannot be intercepted, including encoded equivalents. Published pages, built-in endpoints, and assets win over site routes. `/llms.txt` is available to a plugin while the published site has no `llms.txt` of its own; a site file at that path wins. Among plugin matches, exact/longer prefixes win; a 404 falls through. Different plugins cannot register the same pattern. Ordinary HEAD handling is inherited from the router. Use an authenticated runtime route for exports that should not be public.
 
 Admin apps can import `pushToast` from `@instatic/host-ui` for operation feedback, using the same global toast bus as first-party UI.
 ### Signed plugin updates
