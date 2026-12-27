@@ -14,7 +14,10 @@ Release image tags:
 ghcr.io/corebunch/instatic:latest
 ghcr.io/corebunch/instatic:<semver>
 ghcr.io/corebunch/instatic:<major>.<minor>
+ghcr.io/corebunch/instatic:<major>      (from 1.0.0 on)
 ```
+
+Every tag is a multi-architecture manifest covering `linux/amd64` and `linux/arm64`.
 
 Release flow:
 
@@ -22,8 +25,8 @@ Release flow:
 2. Update deployment docs that intentionally pin the semver image tag.
 3. Tag a version, e.g. `v0.0.1`.
 4. GitHub Actions checks the tagged changelog section and runs `bun run build`. On this fork, `bun test` and `bun run lint` run locally before a PR merges; the fork has no test, lint, or E2E workflows.
-5. GitHub Actions builds `Dockerfile`.
-6. GitHub Actions pushes the semver image, minor image, and `latest` to GHCR.
+5. GitHub Actions builds `Dockerfile` once per architecture, each on a native runner, and pushes each build to GHCR by digest (untagged).
+6. GitHub Actions merges the two digests into one manifest and tags it with the semver tag, the minor tag, the major tag (from `1.0.0` on), and `latest`. If either architecture fails, no tag moves and no release page is created.
 7. GitHub Actions creates the release page from the matching dated section in the tagged `CHANGELOG.md`, appends GitHub’s new contributor credits and comparison link when available, then uploads the release bundle and server downloads.
 
 ## Publishing from flyingwebie/Instatic
@@ -40,17 +43,18 @@ The decision reads the PR title, so PR titles must stay Conventional Commits. To
 
 After tagging, the workflow calls `.github/workflows/release.yml` directly (a tag pushed with `GITHUB_TOKEN` does not trigger other workflows). Pushing a `v*.*.*` tag by hand still runs `release.yml` the old way, for re-running a failed release.
 
-Open the repository's [Auto Release workflow](https://github.com/flyingwebie/Instatic/actions/workflows/auto-release.yml). Wait for **Verify** (changelog check + build) and **Publish GHCR Image** to succeed. The image job publishes:
+Open the repository's [Auto Release workflow](https://github.com/flyingwebie/Instatic/actions/workflows/auto-release.yml). Wait for **Verify** (changelog check + build), both **Build GHCR Image** jobs (amd64 and arm64) and **Publish GHCR Image** to succeed. The image job publishes:
 
 ```txt
 ghcr.io/flyingwebie/instatic:<version>
 ghcr.io/flyingwebie/instatic:<major>.<minor>
+ghcr.io/flyingwebie/instatic:<major>
 ghcr.io/flyingwebie/instatic:latest
 ```
 
 The remaining jobs upload the install bundle and runnable server artifacts to the GitHub Release. Let the whole workflow finish before treating the release as complete.
 
-Upstream syncs bring CoreBunch's `package.json` version and changelog with them. When resolving the merge, keep the fork's version.
+Upstream syncs bring CoreBunch's `package.json` version and changelog with them. From 1.0.0 the fork carries the upstream version it was synced with; fork-only releases bump the patch version from there.
 
 For an existing Coolify Postgres installation, use [`docker-compose.coolify.flyingwebie.yml`](../../docker-compose.coolify.flyingwebie.yml) in the same resource, retaining its volumes, credentials, and secret key. Set `INSTATIC_VERSION=<version>` (or leave it unset to follow `latest`), pull the image, and redeploy. See [coolify.md](coolify.md) for the deployment details.
 
@@ -90,6 +94,10 @@ ghcr.io/corebunch/instatic:0.0
 ghcr.io/corebunch/instatic:latest
 ```
 
+From `1.0.0` on it also moves the major tag, so `v1.2.3` publishes `:1.2.3`, `:1.2`, `:1`, and `:latest`. Pre-1.0 tags never publish `:0`.
+
+A prerelease tag such as `v1.0.0-rc.1` publishes `:1.0.0-rc.1` only. It does not move `:latest`, the minor tag or the major tag, and its GitHub release is marked as a pre-release, so new installs and anything that follows the latest release stay on the last stable version. It still needs its own dated `CHANGELOG.md` section (`## 1.0.0-rc.1 - <date>`) and the matching `version` in `package.json`.
+
 It also uploads:
 
 ```txt
@@ -99,7 +107,18 @@ instatic-server-0.0.1-darwin-x64.tar.gz
 instatic-server-0.0.1-linux-x64.tar.gz
 instatic-server-0.0.1-windows-x64.tar.gz
 instatic-server-0.0.1-checksums.txt
+instatic-cms-plugin-sdk-0.0.1.tgz
 ```
+
+`instatic-cms-plugin-sdk-<version>.tgz` is the `@instatic-cms/plugin-sdk` package:
+the plugin SDK and the `instatic-plugin` CLI for plugin projects outside this
+repo, built by `bun run sdk:pack`. See
+[plugin-system.md](../features/plugin-system.md) → "Working outside the
+Instatic checkout".
+
+Upstream can also stage that file on npm. This fork leaves that job out: the
+`@instatic-cms` scope is upstream's, and scaffolded plugins depend on the
+release asset of this repository, not on npm.
 
 The `instatic-server-*` assets are per-platform **runnable server artifacts**: a
 `bun build --compile` single-file server binary (Bun runtime, sharp/libvips,
@@ -183,16 +202,19 @@ INSTATIC_IMAGE=ghcr.io/corebunch/instatic:dev docker compose -f compose.prod.yml
 
 The release workflow should:
 
-- run tests and build checks
+- check the tagged changelog section and run the build
 - log in to GitHub Container Registry with `GITHUB_TOKEN`
-- build `Dockerfile` for `linux/amd64`
-- push a semver tag for `v*` tags
-- push `latest` for tagged releases
+- build `Dockerfile` for `linux/amd64` and `linux/arm64` on separate native GitHub-hosted runners
+- merge the two per-architecture digests into one manifest
+- tag that manifest with the semver tag and the minor tag for `v*` tags, plus the major tag from `1.0.0` on
+- tag `latest` for tagged releases
 - create a release bundle with the Compose files and deployment docs
 - include the Render Blueprint templates in the release bundle
 - build and upload the per-platform runnable server artifacts + checksums (macOS arm64 runner, cross-compiled)
 
-The first release targets `linux/amd64` because QEMU-based arm64 publishing made the tagged workflow too slow to use as a release gate. Add arm64 as a separate native-runner build before advertising multi-arch images.
+The `image-build` job runs once per architecture on a native GitHub-hosted runner (`ubuntu-latest` and `ubuntu-24.04-arm`) and pushes its image by digest. The `image` job then merges the digests into the published manifest with `docker buildx imagetools create`. Nothing is built under QEMU, which made the original arm64 release gate too slow.
+
+The per-architecture images stay in GHCR as untagged package versions that the tagged manifests point at. Do not delete untagged versions of the `instatic` package: a cleanup of them breaks every multi-architecture tag.
 
 ## Image Registry
 

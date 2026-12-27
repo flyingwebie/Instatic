@@ -21,7 +21,7 @@ import { parseOAuthAuthorizationRequest } from '../../../server/ai/mcp/oauth/sch
 import { createBearerConnection } from '../../../server/ai/mcp/connectors/store'
 import { generatePersonalAccessToken } from '../../../server/ai/mcp/connectors/token'
 import { hashOpaqueToken } from '../../../server/oauth/secrets'
-import { createEditorBridgeStream } from '../../../server/ai/mcp/editorBridge'
+import { createEditorBridgeStream, renewEditorBridge } from '../../../server/ai/mcp/editorBridge'
 import { resolveBridgeToolResult } from '../../../server/ai/runtime'
 import { EXIT, parseBatch, runCli, type CliIo } from './cli'
 import { classifyFailure } from './connection'
@@ -158,6 +158,7 @@ async function openSiteEditor(answer: (toolName: string) => unknown) {
             bridgeId = event.bridgeId
             ready.resolve()
           }
+          if (event.type === 'bridgePing') renewEditorBridge(userId, 'site', bridgeId)
           if (event.type === 'toolRequest') {
             resolveBridgeToolResult(bridgeId, event.requestId, { ok: true, data: answer(event.toolName) })
           }

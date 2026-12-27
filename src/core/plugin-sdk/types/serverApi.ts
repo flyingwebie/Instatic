@@ -84,9 +84,15 @@ export interface ServerPluginApi {
   cms: {
     /** Read actual public routes and render their published HTML without invoking plugin filters. */
     publication: {
+      /** @experimental May change in any minor release. */
       list: (options?: PublicationListOptions) => Promise<PublicationListResult>
+      /** @experimental May change in any minor release. */
       render: (options: PublicationRenderOptions) => Promise<PublishedDocument | null>
-      /** Re-run filters for existing published routes, without publishing draft edits. Requires cms.hooks. */
+      /**
+       * Re-run filters for existing published routes, without publishing draft edits. Requires cms.hooks.
+       *
+       * @experimental May change in any minor release.
+       */
       refresh: (options: PublicationRefreshOptions) => Promise<{ count: number; version: number }>
     }
     /**
@@ -111,7 +117,10 @@ export interface ServerPluginApi {
      */
     routes: {
       /** Visitor-facing GET routes. Published pages and reserved host namespaces take precedence. */
-      site: { get: (path: string, handler: ServerPluginRouteHandler, documentation?: PluginRouteDocumentation) => void }
+      site: {
+        /** @experimental May change in any minor release. */
+        get: (path: string, handler: ServerPluginRouteHandler, documentation?: PluginRouteDocumentation) => void
+      }
       get: (path: string, capability: string, handler: ServerPluginRouteHandler, documentation?: PluginRouteDocumentation) => void
       post: (path: string, capability: string, handler: ServerPluginRouteHandler, documentation?: PluginRouteDocumentation) => void
       patch: (path: string, capability: string, handler: ServerPluginRouteHandler, documentation?: PluginRouteDocumentation) => void
@@ -248,6 +257,7 @@ export interface ServerPluginApi {
       tables: {
         list: () => Promise<ReadonlyArray<ContentTableSummary>>
         get: (slug: string) => Promise<ContentTableSchema | null>
+        /** @experimental May change in any minor release. */
         create: (input: CreateContentTableInput) => Promise<ContentTableSchema>
       }
       table: (slug: string) => {
@@ -266,13 +276,16 @@ export interface ServerPluginApi {
         ) => Promise<ReadonlyArray<ContentEntry>>
         deleteMany: (entryIds: ReadonlyArray<string>) => Promise<{ deleted: number }>
       }
+      /** @experimental May change in any minor release. */
       tree: (entryId: string, fieldId: string) => {
         read: () => Promise<unknown>
         mutate: (operations: ReadonlyArray<ContentTreeOperation>) => Promise<TreeMutateResult>
         replace: (tree: unknown) => Promise<void>
       }
       search: (query: string, limit?: number) => Promise<ReadonlyArray<ContentSearchResult>>
+      /** @experimental May change in any minor release. */
       getPublishedSnapshot: (entryId: string) => Promise<PublishedSnapshot | null>
+      /** @experimental May change in any minor release. */
       republishAll: (options: PublicationOriginOptions) => Promise<{ count: number }>
     }
     /**

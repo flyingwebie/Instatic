@@ -54,7 +54,7 @@ const SOURCE = `
 ;(function () {
   const __plugin_exports = (globalThis.__plugin_exports = {});
   __plugin_exports.activate = async function activate(api) {
-    const seen = { refused: {}, cells: [], events: [], html: [], publishes: [] };
+    const seen = { refused: {}, cells: [], events: [], html: [], paths: [], publishes: [] };
     async function attempt(name, register) {
       try { await register(); } catch (e) { seen.refused[name] = e.message; }
     }
@@ -77,7 +77,7 @@ const SOURCE = `
       });
     }
     await attempt('publish.html', function () {
-      return api.cms.hooks.filter('publish.html', function (html) { seen.html.push(html); return html; });
+      return api.cms.hooks.filter('publish.html', function (html, ctx) { seen.html.push(html); seen.paths.push(ctx.path); return html; });
     });
     await attempt('media.url.transform', function () {
       return api.cms.hooks.filter('media.url.transform', function (value) {
@@ -123,6 +123,7 @@ interface Seen {
   cells: Array<{ table: string; title: unknown; branch: boolean }>
   events: Array<{ event: string; table: string }>
   html: string[]
+  paths: string[]
   publishes: string[]
 }
 
@@ -382,7 +383,9 @@ describe('a members-only page', () => {
     expect(reader.publishes).toContain(`publish.after:${home!.id}`)
   })
 
-  it('counts an entry template of a members-only table as members-only', async () => {
+  // A template has no address of its own: it reaches a filter only as part
+  // of an entry route, which the public router holds to the table's rule.
+  it('never hands an entry template to a filter as a page of its own on a background re-render', async () => {
     const template = {
       id: 'page_lesson_tpl',
       title: 'Lesson template',
@@ -404,10 +407,9 @@ describe('a members-only page', () => {
 
     expect(await refreshAllPublishedHtml(harness.db, 'http://localhost', dir)).toBeGreaterThan(0)
 
-    for (const id of [HOOKS_ONLY, READER, EDITOR]) {
+    for (const id of [HOOKS_ONLY, READER, EDITOR, MEMBER_READER]) {
       expect((await seenBy(id)).html.join('\n')).not.toContain('Lesson template wording')
     }
-    expect((await seenBy(MEMBER_READER)).html.join('\n')).toContain('Lesson template wording')
   })
 })
 
@@ -432,6 +434,15 @@ describe('a page protected only by where it sits', () => {
     const [first] = await listDataRows(harness.db, MAIN_SCOPE, 'pages')
     const author = (await getDataRow(harness.db, MAIN_SCOPE, first!.id))!.createdByUserId!
     await createDataRow(harness.db, MAIN_SCOPE, { id: page.id, tableId: 'pages', cells: pageToCells(page), slug: page.slug }, author)
+    // A template at a protected path has no public address of its own.
+    const template: Page = {
+      ...page,
+      id: 'club-template',
+      slug: 'club/template',
+      title: 'Club template',
+      template: { enabled: true, target: { kind: 'postTypes', tableSlugs: ['posts'] }, priority: 0 },
+    }
+    await createDataRow(harness.db, MAIN_SCOPE, { id: template.id, tableId: 'pages', cells: pageToCells(template), slug: template.slug }, author)
     expect(await setTableAccess(harness.db, 'club', { level: 'members', onDeny: 'hide' }, dir)).toBe(true)
     // Publishing bakes public pages to disk through the same pipeline: this
     // one is not public, so it is neither baked nor shown to a filter.
@@ -451,7 +462,10 @@ describe('a page protected only by where it sits', () => {
     for (const id of [HOOKS_ONLY, READER, EDITOR]) {
       expect((await seenBy(id)).html.join('\n')).not.toContain('Path-protected wording')
     }
-    expect((await seenBy(MEMBER_READER)).html.join('\n')).toContain('Path-protected wording')
+    const reader = await seenBy(MEMBER_READER)
+    expect(reader.html.join('\n')).toContain('Path-protected wording')
+    expect(reader.paths).toContain('/club/intro')
+    expect(reader.paths).not.toContain('/club/template')
   })
 })
 

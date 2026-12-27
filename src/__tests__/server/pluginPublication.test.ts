@@ -109,9 +109,7 @@ describe('Permissioned publication interface', () => {
         site: makeSite({ pages }),
         serializedImportmap: null,
         pages: pages.map((page) => ({
-          pageId: page.id,
-          title: page.title,
-          slug: page.slug,
+          page,
           versionId: crypto.randomUUID(),
           versionNumber: 1,
           runtimeAssets: null,

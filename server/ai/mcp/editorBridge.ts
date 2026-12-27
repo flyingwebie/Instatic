@@ -46,6 +46,12 @@ interface WorkspaceConnection extends EditorWorkspace {
   /** Claim order: the highest claim among live connections is active. */
   claim: number
   close: () => void
+  /** The tab answered: re-arm its lease and settle any waiting probe. */
+  renew: () => void
+  /** Relayed tools awaiting a result, queued or delivered. */
+  pendingCount: () => number
+  /** Ask the tab to answer now; false when nothing did within `timeoutMs`. */
+  probe: (timeoutMs: number) => Promise<boolean>
 }
 
 interface TabClaim {
@@ -53,6 +59,25 @@ interface TabClaim {
   /** When the tab's last connection closed; null while one is live. */
   releasedAt: number | null
 }
+
+/**
+ * What a liveness probe learned about a workspace bridge:
+ *   - `live`: the tab answered just now; browser tools will be serviced.
+ *   - `busy`: a relayed tool is still running in the tab. Delivery is serial
+ *     and the client bounds every tool, so later calls queue behind it.
+ *   - `unresponsive`: a stream is registered but an idle tab did not answer
+ *     in time. Its request loop is stuck or its connection died without the
+ *     server noticing. Relayed tools will time out until that tab reloads.
+ *   - `closed`: no stream is registered for this scope.
+ */
+export type EditorBridgeLiveness = 'live' | 'busy' | 'unresponsive' | 'closed'
+
+/**
+ * How long an idle workspace gets to answer a probe. A healthy loop answers in
+ * milliseconds; a stuck one never does, and a caller orienting itself should
+ * not wait the full per-tool timeout to learn that.
+ */
+const BRIDGE_PROBE_TIMEOUT_MS = 2_500
 
 /**
  * How long a stream may sit with NO tool traffic before the server drops it.
@@ -98,6 +123,48 @@ export function getEditorWorkspace(userId: string, scope: EditorBridgeScope): Ed
 
 export function hasEditorBridge(userId: string, scope: EditorBridgeScope): boolean {
   return activeConnection(workspaceKey(userId, scope)) !== null
+}
+
+/** The active workspace's bridge, for callers that only relay a tool. */
+export function getEditorBridgeForUser(userId: string, scope: EditorBridgeScope): AiBrowserBridge | null {
+  return getEditorWorkspace(userId, scope)?.bridge ?? null
+}
+
+/**
+ * Record a tab's answer to a `bridgePing`. False when that stream is not
+ * registered for this user and workspace. Superseded tabs may answer too.
+ */
+export function renewEditorBridge(userId: string, scope: EditorBridgeScope, bridgeId: string): boolean {
+  const connection = connections.get(workspaceKey(userId, scope))?.get(bridgeId)
+  if (!connection) return false
+  connection.renew()
+  return true
+}
+
+/**
+ * Prove the active workspace still answers. Registration only says a tab
+ * opened a stream: a tab whose request loop is stuck, or whose connection died
+ * behind a proxy, keeps its entry until the idle lease drops it, while every
+ * relayed call times out. The probe asks the same client loop that runs tools
+ * to answer now.
+ *
+ * The stream is serial, so nothing can be asked of a tab that is running a
+ * relayed tool. That reads as `busy` at once instead of queueing the probe
+ * behind the tool for the length of its timeout.
+ */
+export async function pingEditorBridge(
+  userId: string,
+  scope: EditorBridgeScope,
+  timeoutMs: number = BRIDGE_PROBE_TIMEOUT_MS,
+): Promise<EditorBridgeLiveness> {
+  const key = workspaceKey(userId, scope)
+  const connection = activeConnection(key)
+  if (!connection) return 'closed'
+  if (connection.pendingCount() > 0) return 'busy'
+  if (await connection.probe(timeoutMs)) return 'live'
+  // An unanswered probe is the finding; the registry says whether the stream
+  // it was sent down is still there.
+  return connections.get(key)?.has(connection.bridgeId) ? 'unresponsive' : 'closed'
 }
 
 /**
@@ -216,9 +283,16 @@ export function createEditorBridgeStream(
       let heartbeat: ReturnType<typeof setInterval> | null = null
       let lease: ReturnType<typeof setTimeout> | null = null
 
+      /** Probes waiting for the tab's answer; false when the stream closes first. */
+      const probeWaiters = new Set<(answered: boolean) => void>()
+      const settleProbes = (answered: boolean): void => {
+        for (const settle of [...probeWaiters]) settle(answered)
+      }
+
       const cleanup = () => {
         if (closed) return
         closed = true
+        settleProbes(false)
         if (heartbeat) clearInterval(heartbeat)
         if (lease) clearTimeout(lease)
         signal.removeEventListener('abort', cleanup)
@@ -244,6 +318,31 @@ export function createEditorBridgeStream(
           else cleanup()
         }, idleLeaseMs)
       }
+
+      const renew = (): void => {
+        armLease()
+        settleProbes(true)
+      }
+
+      const probe = (timeoutMs: number): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          if (closed) {
+            resolve(false)
+            return
+          }
+          const settle = (answered: boolean): void => {
+            clearTimeout(timer)
+            probeWaiters.delete(settle)
+            resolve(answered)
+          }
+          const timer = setTimeout(() => settle(false), timeoutMs)
+          probeWaiters.add(settle)
+          try {
+            controller.enqueue(encoder.encode('{"type":"bridgePing"}\n'))
+          } catch {
+            cleanup()
+          }
+        })
 
       const emit = (event: AiStreamEvent): void => {
         if (closed) return
@@ -272,6 +371,9 @@ export function createEditorBridgeStream(
         bridge: created.bridge,
         branchId,
         close: cleanup,
+        renew,
+        pendingCount: created.pendingCount,
+        probe,
       })
 
       emit({ type: 'bridgeReady', bridgeId })

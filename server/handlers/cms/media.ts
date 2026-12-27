@@ -287,7 +287,7 @@ async function handleReplaceMedia(
     uploadedByUserId: user.id,
     oversizedMessage: 'File exceeds the 50 MB hard limit',
     unsupportedMessage: describeAllowedMediaTypes(allowedMimes, { settingsHint: true }),
-  })
+  }, 'reject')
   if (result instanceof Response) return result
   return jsonResponse({ asset: result })
 }

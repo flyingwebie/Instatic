@@ -33,7 +33,7 @@ import {
 import { bagToInlineStyle } from './classCss'
 import { collectClassCSS, sanitizeModuleCSS } from './cssCollector'
 import { collectUserStylesheetCss } from './userStylesheets'
-import { PUBLISHER_RESET_CSS } from './reset'
+import { PUBLISHER_LAYERED_RESET_CSS } from './baselineLayers'
 import { minifyCss } from './minifyCss'
 import { buildSiteFrameworkCss } from './frameworkCss'
 import type { SiteCssBundle } from './siteCssBundle'
@@ -241,7 +241,7 @@ function buildStyleHead(
   // every visitor. Sanitisation runs on the minified body so `</style>` cannot
   // be reassembled by the collapse.
   const allCss = sanitizeModuleCSS(
-    minifyCss([PUBLISHER_RESET_CSS, frameworkCss, moduleCss, classCss, userCss].filter(Boolean).join('\n')),
+    minifyCss([PUBLISHER_LAYERED_RESET_CSS, frameworkCss, moduleCss, classCss, userCss].filter(Boolean).join('\n')),
   )
   return `  <style>${allCss}</style>\n`
 }
