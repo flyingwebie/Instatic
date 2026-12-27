@@ -108,11 +108,15 @@ export async function tryServeNotFoundPage(req: Request, runtime: ServerRuntime,
   return await renderNotFoundResponse(runtime.db, url, runtime.uploadsDir)
 }
 
-async function serveLlmsDocument(runtime: ServerRuntime, pathname: string): Promise<Response> {
+/**
+ * The site's own `llms.txt`, or `null` when the published site has none. The
+ * path is then free for a plugin's site route, like any other unclaimed path.
+ */
+async function serveLlmsDocument(runtime: ServerRuntime, pathname: string): Promise<Response | null> {
   const bytes = runtime.uploadsDir ? await readStaticAsset(runtime.uploadsDir, pathname) : null
   const headers = { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }
   if (bytes) return new Response(new Uint8Array(bytes), { headers })
   const snapshot = await getLatestPublishedSiteSnapshot(runtime.db)
   const text = snapshot && llmsDocumentContent(snapshot.site.files)
-  return text == null ? new Response('Not found', { status: 404, headers }) : new Response(text, { headers })
+  return text == null ? null : new Response(text, { headers })
 }

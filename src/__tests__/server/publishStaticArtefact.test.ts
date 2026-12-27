@@ -26,7 +26,10 @@ import { mkdtemp, readFile, rm, readlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SiteFile } from '@core/files/schemas'
-import type { DbResult } from '../../../server/db'
+import type { DbClient, DbResult } from '../../../server/db'
+import { hostPlugins } from '../../../server/plugins/host/registry'
+import type { HostPluginRecord } from '../../../server/plugins/host/types'
+import { pendingRequests, workers } from '../../../server/plugins/host/workerState'
 import type { PublishedPageSnapshot } from '../../../server/repositories/publish'
 import { handleServerRequest } from '../../../server/router'
 import {
@@ -45,6 +48,45 @@ import { loopSourceRegistry } from '../../../src/core/loops/registry'
 
 function rowDate(value: string) {
   return new Date(value)
+}
+
+/** A site that finished first-run setup and has nothing published. */
+function installedDb(): DbClient {
+  return createFakeDb(async (sql) =>
+    sql.includes('count(*) as count') ? { rows: [{ count: 1 }], rowCount: 1 } : { rows: [], rowCount: 0 },
+  )
+}
+
+/** Registers a plugin that answers one site route with plain text; returns the undo. */
+function registerPluginSiteRoute(pluginId: string, path: string, body: string): () => void {
+  hostPlugins.set(pluginId, {
+    manifest: { id: pluginId },
+    routes: new Map([[`SITE:GET:${path}`, { pluginId, path }]]),
+  } as unknown as HostPluginRecord)
+  workers.set(pluginId, {
+    postMessage: ({ correlationId }: { correlationId: string }) => queueMicrotask(() => {
+      const pending = pendingRequests.get(correlationId)
+      pendingRequests.delete(correlationId)
+      pending?.resolve({
+        kind: 'route-result',
+        correlationId,
+        ok: true,
+        response: {
+          kind: 'response',
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body,
+          bodyEncoding: 'utf8',
+        },
+      })
+    }),
+    terminate: () => {},
+    addEventListener: () => {},
+  } as unknown as Worker)
+  return () => {
+    hostPlugins.delete(pluginId)
+    workers.delete(pluginId)
+  }
 }
 
 /** Make a minimal PublishedPageSnapshot with the given page as the only content. */
@@ -398,9 +440,33 @@ describe('publishDraftSite — Layer A static artefacts', () => {
     files.length = 0
     await publishDraftSite(db, 'user-1', uploadsDir)
     expect(await readStaticAsset(uploadsDir, '/llms.txt')).toBeNull()
-    const emptyDb = createFakeDb(async () => ({ rows: [], rowCount: 0 }))
-    const removed = await handleServerRequest(new Request('http://localhost/llms.txt'), { db: emptyDb, uploadsDir })
+    const removed = await handleServerRequest(new Request('http://localhost/llms.txt'), { db: installedDb(), uploadsDir })
     expect(removed.status).toBe(404)
+  })
+
+  it('leaves /llms.txt to a plugin site route unless the site publishes its own guide', async () => {
+    const page = makePage({ root: { moduleId: 'base.body', props: {}, children: [] } })
+    const files: SiteFile[] = [
+      { id: 'guide', type: 'doc', path: 'llms.txt', content: '# Site guide\n', createdAt: 1, updatedAt: 1 },
+    ]
+    const db = buildFakeDb(page, { ...page, id: 'second', slug: 'second' }, files)
+    const { publishDraftSite } = await import('../../../server/publish/publishSite')
+    const guide = async (runtime: { db: DbClient; uploadsDir?: string }) => {
+      const res = await handleServerRequest(new Request('http://localhost/llms.txt'), runtime)
+      return { status: res.status, text: await res.text() }
+    }
+    const unregister = registerPluginSiteRoute('acme.seo', '/llms.txt', '# Plugin guide\n')
+    try {
+      await publishDraftSite(db, 'user-1', uploadsDir)
+      expect(await guide({ db, uploadsDir })).toEqual({ status: 200, text: '# Site guide\n' })
+      files.length = 0
+      await publishDraftSite(db, 'user-1', uploadsDir)
+      for (const runtime of [{ db, uploadsDir }, { db }, { db: installedDb(), uploadsDir }]) {
+        expect(await guide(runtime)).toEqual({ status: 200, text: '# Plugin guide\n' })
+      }
+    } finally {
+      unregister()
+    }
   })
 
   it('does NOT write disk artefact when uploadsDir is not provided', async () => {
