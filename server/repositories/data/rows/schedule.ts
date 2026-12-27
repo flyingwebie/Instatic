@@ -107,7 +107,7 @@ interface DueScheduledRow {
  *
  * NOT atomic — two concurrent leader instances could read the same
  * batch. The publish-scheduler tick relies on the host-level leader
- * lock (`pg_try_advisory_lock` in PG, single-process for SQLite) to
+ * lock (`server/db/advisoryLock.ts` in PG, single-process for SQLite) to
  * ensure only one instance ticks at a time.
  */
 export async function listDuePublishSchedules(

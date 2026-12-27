@@ -491,16 +491,18 @@ See [docs/reference/database-dialects.md](reference/database-dialects.md) for th
 `server/db/advisoryLock.ts` owns the shared Postgres advisory-lock primitive used by every recurring tick loop:
 
 ```ts
-await withSchedulerLeaderLock(db, LOCK_KEY, '[my-scheduler]', async () => {
+await withSchedulerLeaderLock(db, LOCK_KEY, async () => {
   // Only one instance runs this body per tick.
 })
 ```
 
-`withSchedulerLeaderLock` issues `pg_try_advisory_lock(lockKey)` — returning the lock immediately or not at all. If this instance wins, it runs `fn` and releases the lock in a `finally` block. If another instance holds the lock, it returns `undefined` and the body is skipped.
+`withSchedulerLeaderLock` opens a transaction and asks for `pg_try_advisory_xact_lock(lockKey)`, which returns at once with or without the lock. If this instance wins, it runs `fn` and Postgres releases the lock when the transaction ends, also when `fn` throws or the connection drops. If another instance holds the lock, it returns `undefined` and the body is skipped.
 
-Each tick loop passes its own distinct `lockKey` so the plugin scheduler and the publish scheduler don't contend with each other. On SQLite (single-instance by definition) the module catches the "no such function" error and returns a no-op sentinel — the body always runs.
+The lock is transaction-scoped because `db` is a connection pool and an advisory lock belongs to one connection. A session lock taken on one connection and released on another stays held, and every later tick is then skipped without an error. `fn` itself uses the pool, so its writes commit on their own.
 
-The lock is **released between ticks**, so a crashed leader hands off naturally at the next interval. Tested by `server/db/__tests__/advisoryLock.test.ts` (unit, with a fake DbClient) and `server/__tests__/schedulers-advisory-lock.test.ts` (integration, against a real SQLite client).
+Each tick loop passes its own distinct `lockKey` so the plugin scheduler and the publish scheduler don't contend with each other. SQLite is single-instance by definition: no lock is taken and the body always runs.
+
+The lock is **released between ticks**, so a crashed leader hands off naturally at the next interval. Tested by `server/db/__tests__/advisoryLock.test.ts` (a fake DbClient, plus a real Postgres with a busy pool when `INSTATIC_TEST_POSTGRES_URL` is set) and `server/__tests__/schedulers-advisory-lock.test.ts` (integration, against a real SQLite client).
 
 ---
 

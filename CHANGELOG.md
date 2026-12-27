@@ -7,6 +7,7 @@ From 1.0.0 on, Instatic follows semantic versioning: an upgrade within a major v
 ## Unreleased
 
 - `/llms.txt` answered "Not found" on sites where a plugin provides it. The request now reaches the plugin unless the site publishes its own `llms.txt`.
+- On Postgres, scheduled publishing and plugin schedules could stop until the next restart after a busy moment such as a publish. The timer's lock could stay held on another database connection. It is now released with the transaction that took it.
 
 ## 1.0.0 - 2026-12-27
 

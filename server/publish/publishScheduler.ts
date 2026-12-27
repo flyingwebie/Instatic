@@ -92,7 +92,7 @@ export function startPublishScheduler(db: DbClient, uploadsDir?: string): void {
  * `startPublishScheduler` and lets `setInterval` drive.
  */
 export async function tickPublishScheduler(db: DbClient, uploadsDir?: string): Promise<void> {
-  await withSchedulerLeaderLock(db, ADVISORY_LOCK_KEY, '[publish-scheduler]', async () => {
+  await withSchedulerLeaderLock(db, ADVISORY_LOCK_KEY, async () => {
     const due = await listDuePublishSchedules(db, new Date().toISOString(), TICK_BATCH_LIMIT)
     for (const entry of due) {
       await fireOne(db, entry.rowId, uploadsDir)
