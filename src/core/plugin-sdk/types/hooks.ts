@@ -110,6 +110,8 @@ export interface CmsServerFilters {
    * `cms.content.write` with a `contentAccess` entry granting both on the
    * entry's table: the handler runs for those tables only. The context
    * carries the table slug, entry id (or `'new'` for create), and the actor.
+   *
+   * @experimental May change in any minor release.
    */
   'content.entry.cells': Record<string, unknown>
 }
@@ -120,13 +122,43 @@ export interface CmsServerFilters {
  *
  * Filter handlers destructure what they need:
  * ```ts
- * api.cms.hooks.filter('publish.html', (html, { siteId, pageId, slug }) => {
- *   return html.replace('</body>', `<!-- page:${slug} -->\n</body>`)
+ * api.cms.hooks.filter('publish.html', (html, { siteId, pageId, slug, path }) => {
+ *   return html.replace('</body>', `<!-- page:${slug} path:${path} -->\n</body>`)
  * })
  * ```
  */
+interface PublishHtmlFilterContext {
+  siteId: string
+  pageId: string
+  /**
+   * Slug of the page document that was rendered. On an entry route this is
+   * the entry template's slug, the same for every entry: use `path` to tell
+   * entries apart.
+   */
+  slug: string
+  /**
+   * The page's canonical public pathname: `/` for the home page, `/about`
+   * for a page, `/posts/hello` for an entry. Always starts with `/`, has no
+   * trailing slash (except `/` itself), no query string, and is
+   * percent-encoded as a browser's `location.pathname` is
+   * (`/posts/caf%C3%A9`). It is the same value however the visitor spelled
+   * the address and whether the page was baked or rendered on request. The
+   * site's 404 page reports `/404` for every missed address.
+   */
+  path: string
+  /** The pathname this render was requested at; `path` is the canonical one. */
+  urlPath: string
+  /** The published row's id. For an entry, `pageId` is its template. */
+  contentId: string
+  publishVersion: number
+  /** Set for entries only. */
+  tableSlug?: string
+  publishedAt?: string
+  firstPublishedAt?: string
+}
+
 export interface CmsServerFilterContexts {
-  'publish.html': { siteId: string; pageId: string; contentId: string; slug: string; urlPath: string; publishVersion: number; tableSlug?: string; publishedAt?: string; firstPublishedAt?: string }
+  'publish.html': PublishHtmlFilterContext
   'content.entry.cells': {
     tableSlug: string
     entryId: string

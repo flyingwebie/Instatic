@@ -9,10 +9,13 @@
  * under the session user + scope, so it can only serve that user's own MCP
  * connectors. Results flow back through the existing
  * `POST /admin/api/ai/tool-result` endpoint.
+ *
+ * `POST` on this path answers a `bridgePing`: the liveness probe behind
+ * `get_context`.
  */
 import { Type, safeParseValue } from '@core/utils/typeboxHelpers'
 import type { CoreCapability } from '@core/capabilities'
-import { jsonResponse } from '../../../http'
+import { badRequest, jsonResponse, readValidatedBody } from '../../../http'
 import {
   requireAuthenticatedUser,
   userHasAnyCapability,
@@ -22,10 +25,12 @@ import type { DbClient } from '../../../db/client'
 import { resolveBranchScope } from '../../../branches/scope'
 import {
   createEditorBridgeStream,
+  renewEditorBridge,
   type EditorBridgeScope,
 } from '../editorBridge'
 
 const PATH = '/admin/api/ai/editor-bridge'
+const RenewalSchema = Type.Object({ bridgeId: Type.String({ minLength: 1 }) })
 const EditorBridgeScopeSchema = Type.Union([
   Type.Literal('site'),
   Type.Literal('content'),
@@ -54,7 +59,7 @@ export function tryHandleAiEditorBridge(
 }
 
 async function handle(req: Request, db: DbClient): Promise<Response> {
-  if (req.method !== 'GET') {
+  if (req.method !== 'GET' && req.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, { status: 405 })
   }
 
@@ -83,6 +88,15 @@ async function handle(req: Request, db: DbClient): Promise<Response> {
     : userHasAnyCapability(userOrResponse, CONTENT_BRIDGE_CAPABILITIES)
   if (!hasWorkspaceAccess) {
     return jsonResponse({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  if (req.method === 'POST') {
+    const body = await readValidatedBody(req, RenewalSchema)
+    if (!body) return badRequest('Invalid bridge renewal.')
+    if (!renewEditorBridge(userOrResponse.id, scope, body.bridgeId)) {
+      return jsonResponse({ error: 'Workspace bridge closed.' }, { status: 404 })
+    }
+    return jsonResponse({ ok: true })
   }
 
   // The workspace's branch (the tab's header): browser tools act in it, so

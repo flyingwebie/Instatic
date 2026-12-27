@@ -100,6 +100,7 @@ export async function applyPublishedHtmlPipeline(
     ...(rendered.publishedAt ? { publishedAt: rendered.publishedAt } : {}),
     ...(rendered.firstPublishedAt ? { firstPublishedAt: rendered.firstPublishedAt } : {}),
     ...(rendered.tableSlug ? { tableSlug: rendered.tableSlug } : {}),
+    path: rendered.path,
   }, recipients)
   await hookBus.emit('publish.after', event, recipients)
   return filtered

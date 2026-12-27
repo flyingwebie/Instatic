@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect } from 'bun:test'
+import '@modules/base'
 import { detectConflicts, applyConflictResolutions, buildImportPlan } from '@core/siteImport'
 import { makeSinglePageFileMap } from './fixtures'
 import type {

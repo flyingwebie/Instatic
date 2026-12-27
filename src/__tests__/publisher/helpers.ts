@@ -155,3 +155,13 @@ export function makeSite(overrides: Partial<SiteDocument> = {}): SiteDocument {
     ...overrides,
   }
 }
+
+/** Index of the `}` closing the first block that starts at or after `from`. */
+export function cssBlockEnd(css: string, from: number): number {
+  let depth = 0
+  for (let index = css.indexOf('{', from); index !== -1 && index < css.length; index++) {
+    if (css[index] === '{') depth++
+    if (css[index] === '}' && --depth === 0) return index
+  }
+  return -1
+}
